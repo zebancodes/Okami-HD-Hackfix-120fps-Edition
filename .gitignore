@@ -2,6 +2,8 @@
 .build*/
 # offline suite runs: tools/run_suite.sh SEED .suite-NAME
 .suite*
+# in-game test sessions: tools/scene.py quit archives each here
+.sessions/
 # player package built by tools/make_release.py
 .release/
 .vs/

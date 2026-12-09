@@ -82,6 +82,7 @@ RESTING_REVIEWED = {
     0x203248: "an0c's wander countdown: reloaded from a draw on the zero side",
     0x205C24: "every animal's head-look timer +1175: reloaded from a draw on the zero side",
     0x5DC89C: "an equality with 30 on the decremented copy (effect 0x32 starts once), not a countdown resting at 0",
+    0x3FE1F2: "cCockHappyPoint 3FE1C0: [rbx] counts down through 0 into negative (-1..-120) before writing 0x1869F, so it does not rest at 0; notyet keeps +168 from crediting N times while [rbx] holds 1",
     **{a: "a row from before 2026-10-11 (1.0.1), read when it was added" for a in (
         0x16CA1F, 0x1D60E7, 0x1D9334, 0x1DD689, 0x1E0F3C, 0x1E3B79, 0x1E7409, 0x1EA34F,
         0x1EC41A, 0x1EC998, 0x1ED64F, 0x1F4D49, 0x1FB154, 0x1FEA5A, 0x2030D7, 0x203196,

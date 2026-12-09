@@ -103,6 +103,11 @@ NOT_PACED = {
     0x3C5B09: LOOP + ": +E3C = 1",
     0x3C64DE: LOOP + ": +E3C = 2",
     0x57F856: LOOP + ": +E3C = (rand & 3) + 1",
+    # world_anims.h (actor/srcx, removed 2026-11-29): once per loop of a looping mtb3
+    0x261BE1: LOOP + ": em14 261AC0 state 6 (+12C0 -= +1080 behind 239420; em14.dat "
+              "RUNOFS64+0x60/+0x68 are 16-frame mtb3 motions with byte 7 bit 0 = 1)",
+    0x261C2E: LOOP + ": em13 261AC0 state 6 (+12C0 -= +1080 behind 239420; em13.dat "
+              "RUNOFS64+0x60/+0x68 are 16-frame mtb3 motions with byte 7 bit 0 = 1)",
 }
 
 # --- event-gated but left paced: the reload is large or computed, so it may be a
@@ -343,6 +348,17 @@ def timer_sites():
     for r in csv.DictReader(open(os.path.join(root, "docs", "animation", "world_anims.csv"))):
         if r["status"] == "selected" and r["kind"] in (
                 "count", "count2", "countlast", "notyet", "notyetneg", "notyetb", "notyett"):
+            out[int(r["site"], 16)] = "world_anims.h " + r["kind"]
+    return out
+
+
+def all_world_sites():
+    """{rva: source} for every selected world_anims.h row (including actor srcx/step)."""
+    import csv
+    root = os.path.normpath(os.path.join(HERE, ".."))
+    out = {}
+    for r in csv.DictReader(open(os.path.join(root, "docs", "animation", "world_anims.csv"))):
+        if r["status"] == "selected":
             out[int(r["site"], 16)] = "world_anims.h " + r["kind"]
     return out
 

@@ -56,6 +56,9 @@ Features
   focus requirement, beep, present sync interval, draw distance, chaining to
   another `dinput8` proxy); the development-era `okami.ini` is still read
   when it is the only one, with the development features on.
+- Draw distance (`DrawDistance`, 1 to 6, and `DrawDistanceKey` to cycle it
+  in game): placed objects, the grass tufts among them, drawn, faded and
+  updated out to that many times their stock distance.
 - The HUD's and menus' integer clocks (`FixIntegerSkips`, on by default since
   1.0.4): the audited sites in [integer_skips.csv](animation/integer_skips.csv),
   among them the battle clock behind the results' time grade. Counters keep
@@ -1305,6 +1308,13 @@ the defaults apply with `Developer=0`.
 | `RequireFocus` | `1` | Only react to the hotkey while the game window is in the foreground. |
 | `Beep` | `1` | System beep on each switch. |
 | `SyncInterval` | `0` | DXGI present sync interval in 60 fps mode. `0` presents immediately and the patch paces frames itself (recommended, ideal with G-Sync / FreeSync). `1` waits for vblank; only useful on a fixed 60 Hz display in borderless or windowed mode to avoid tearing. |
+| `FixEngineLimiter` | `1` | At 60 and 120 the patch alone paces: the engine's own limiter goes half again above the rate and the patch waits just before Present (see "The engine's own frame limiter"). `0` keeps the engine's limiter at the rate and the patch's wait after Present, as 1.0.0 to 1.0.4 did. |
+| `FixWorkerSpin` | `1` | Two of the engine's worker threads sleep 1 ms between their checks for work, as its other workers do, instead of spinning a CPU core each for the whole session (see "Two worker threads that spin"). `0` leaves them as shipped. |
+| `FixDeviceScan` | `1` | The engine's check for controllers plugged in or out, five times a second, is answered from a list of DirectInput's devices, listed again when Windows reports a device change and every 5 s, instead of a full listing each time (see "The engine's device scan"). `0` leaves it as shipped. |
+| `SkipIntro` | `1` | Skip the CAPCOM, HEXA DRIVE and CRIWARE logos at the boot, about 16 s, through the title's own skip (see "The intro logos"). `0` keeps them. |
+| `FastLoading` | `1` | At 60 and 120, an area change's loading screen (a save's load is one) and the boot's run the game's frames as fast as they can be made and show one a slot, so they last as long as the loading takes: 0.3 to 1.1 s at 120 instead of 1.5 to 3.2 s (see "Loading screens"). `0` keeps them at the frame rate. |
+| `NativeResolution` | `1` | On a primary display larger than 4K, the game's highest resolution (3840x2160 as shipped) becomes the display's largest 16:9 size, so the game renders at it, and the Display Settings label says so (see "The top resolution"). `0` keeps the table as shipped. |
+| `FixWakePriority` | `1` | After a second of pacing, the game's frame thread is registered with Windows' multimedia scheduler (MMCSS) as "Games", as frame limiters do, so the pacer's timed waits wake on time more often (see "The pacer's late wakes"). Skipped when another tool (ReLimiter, say) already did it. `0` leaves the thread at its own priority. |
 | `FixRunSpeed` | `1` | Correct the jog, run and dash speeds in 60 fps mode (see "Movement at 60 fps"). |
 | `FixAnimRate` | `1` | Keep the jog, run and dash animation playback rates at their 30 fps values. |
 | `SpeedToggleKey` | `F8` | Hotkey that switches the two fixes above off and on, for A/B comparison. |
@@ -1319,7 +1329,7 @@ the defaults apply with `Developer=0`.
 | `FixDecay` | `1` | Raise per-tick damping factors to the time scale instead of applying them twice as often (195 instructions). |
 | `PhaseToggleKey` | `F5` | Hotkey that A/Bs the two fixes above. |
 | `FixLaunchVelocity` | `1` | Undo the double-scaled vertical launch velocities for knockbacks and special moves (23 sites). |
-| `Fps120` | `0` | Move the engine's frame ladder to its next rung: timeScale 0.25, duration shift 2, fps 120, and the frame limiter's cap from 60 to 120. Measured working; see "What is still wrong" for the headroom and frame-generation caveats. Needs a display that can run at 120 and nothing capping or synthesising frames. |
+| `Fps120` | `0` | Move the engine's frame ladder to its next rung: timeScale 0.25, duration shift 2, fps 120, and the frame limiter's cap from 60 to 120 (180 with `FixEngineLimiter`). Measured working; see "What is still wrong" for the headroom and frame-generation caveats. Needs a display that can run at 120 and nothing capping or synthesising frames. |
 | `Overlay` | `0` | Draw a status line over the game: mode, movement and jump fix state, live walking speed, height of the last jump, active gate set. |
 | `StatusInterval` | `5` | Seconds between `status:` lines in the log (`0` = off). Each line includes the player position, path length per second and peak speed with the player state byte. |
 | `SpeedLog` | `0` | Log every 100 ms player sample: speed, movement sub-state, dash charge and animation rate. |
@@ -1330,6 +1340,8 @@ the defaults apply with `Developer=0`.
 | `JumpTrace` | `0` | Log every 10 ms sample of a jump's climb (height, vertical velocity, physics flags). Noisy; for working on the jump. |
 | `Probes`, `ExtraGates`, `GateSets`, `GateSetNames`, `SetKey`, `MarkKey`, `GateTrace`, `WatchBytes` | (empty / off) | Diagnostics, see below. |
 | `ProxyDll` | (empty) | Forward DirectInput to another `dinput8` proxy instead of the system DLL, so this patch can coexist with mods that also ship a `DINPUT8.dll` (rename theirs and point at it here). |
+| `DrawDistance` | `1` | Placed objects' draw, fade and update distance times this, 1 (as shipped) to 6; see "Draw distance". |
+| `DrawDistanceKey` | `None` | Hotkey cycling `DrawDistance` 1 -> 6 -> 1 in game, saved like F9's rate (same key names as `ToggleKey`). With a key the code goes in even at `DrawDistance=1`. |
 
 An existing `okami.ini` in the game folder is never overwritten by
 `tools/deploy.py`.
@@ -1433,15 +1445,43 @@ The patch applies five coordinated fixes at runtime (in memory only):
 3. **Decouple the game step rate from the swap chain's present** - hook
    `IDXGISwapChain::Present` (vtable slot 8 of the object stored in the
    flower_kernel global, located by parsing `SwapChain::swap`). The shim
-   presents with `SyncInterval` (default 0, no vblank wait) and then waits
-   on a drift-free 60 Hz grid using a high-resolution waitable timer with a
-   short final spin, so frame times are 16.667 ms to within tens of
-   microseconds. Overlays and drivers wrap the swap chain in proxy objects
+   waits on a drift-free grid at the rate (60 or 120 Hz) using a
+   high-resolution waitable timer with a short final spin, and presents with
+   `SyncInterval` (default 0, no vblank wait), so frames go out every 16.667
+   or 8.333 ms to within tens of microseconds. The wait comes just before
+   the game's Present while the engine's own limiter is kept out of the way
+   (`FixEngineLimiter`, the default; see "The engine's own frame limiter"),
+   and after it otherwise. The timer is asked to wake a
+   margin early, the 99th percentile of its measured lateness over the last
+   128 waits plus 0.15 ms, from 0.5 to 2 ms, and the spin covers the rest.
+   A frame that misses its slot is never held: late by up to a quarter of a
+   period (0.5 ms at least) it starts at once and the grid stays, so small
+   overruns cost no game time; later than that the grid restarts from that
+   moment. A slot more than two periods ahead (a stale grid) restarts it too,
+   so no wait is longer than two periods. These are ReLimiter's rules
+   (`docs/FRAME_PACING.md` and `src/wake_guard.cpp` there, MIT). Overlays
+   and drivers wrap the swap chain in proxy objects
    (ReShade, NVIDIA `NvPresent64.dll`), so the patch keeps a table of every
    vtable it has hooked with its original `Present`, and a per-thread
    re-entrancy guard makes sure a game frame that passes through several
    hooked layers is paced exactly once. Resolution changes and swap chain
    recreation are handled by re-checking the hook every 50 ms.
+
+   Two rules since 2026-11-28, when the game showed only a white window
+   with ReLimiter 4.1 installed (every build until then). The game hands
+   that global to `CreateSwapChain` itself, so while ReShade's add-ons set
+   up (0.17 s with ReLimiter) it holds the native swap chain, and the patch
+   hooked DXGI's own class vtable then. ReLimiter 4.1 copies a native swap
+   chain's class vtable as it stands, puts its own thunks in `Present` and
+   `Present1`, and calls the `Present` the copy was made from: the patch's,
+   with the object on the copy, which no hook named, so the call failed and
+   nothing was shown. Now a vtable not hooked before is hooked only once the
+   global has held the same object for 0.5 s (so only ReShade's proxy is
+   hooked), and a vtable the patch did not hook resolves to the hooked one
+   whose other `IDXGISwapChain` methods it shares (12 of the 17 at least), a
+   copy, and goes on to that one's original. With the hook off (30 fps) such
+   a call is forwarded untouched. `tools/verify_present_chain.py` plays it
+   through on a fake swap chain (`--break copy` reproduces the failure).
 
 4. **Set the config refresh rate to 60** via the engine's own exported
    `SystemConfig::SetRefleshRate(60)`.
@@ -1456,6 +1496,402 @@ The patch applies five coordinated fixes at runtime (in memory only):
 Together these make the game run at 60 steps/s with the engine's correct
 60 fps frame configuration, with movement at real speed while animation and
 input run twice as smoothly.
+
+The engine's own frame limiter
+------------------------------
+
+The engine has a frame limiter of its own, and it runs right before Present.
+`GXPacket::update` calls two callbacks each frame (handed to it at
+`4B64F0`): `4B57F0` clears the limiter's no-wait flag (`main+B6C4E0`; nothing
+sets it), and `4B52B0` jumps to `4B6BF0` with the limiter at `main+B6C4B8`
+and the frame-skip setting. The cap `mov r8d, 60` (`4B6BFD`), divided by
+that setting when it is above 1, becomes a period (`OSFPSToTicks`). The
+limiter spins on `OSGetTick`, yielding only with more than 16 ms to go,
+until that long has passed since it last returned, then takes now as its
+start. So it limits the shortest frame rather than keeping a grid, and its
+spin is the frame's last work before the game calls Present.
+
+- **At F9's 30** that is the game's pacing (60 / 2), and the patch's Present
+  hook is out.
+- **1.0.0 to 1.0.4** raised the cap to the rate at 60 and 120 while the patch
+  paced as well, after Present, so two limiters ran at one rate with an
+  arbitrary phase between them. The engine's spin took whatever time the
+  patch's grid left and kept a core busy. The patch found most frames late
+  within its tolerance and seldom waited: thousands a minute in the
+  `pacing:` line. The presents were even only because the engine's spin,
+  last before Present, paced them, and the game's part of the frame read 4
+  or 8 ms by the window whatever the load.
+- **With `FixEngineLimiter`** (the default), while the patch's hook is in, the
+  cap goes half again above the rate (90, 180). The patch waits in the shim
+  just before the game's Present, so each frame goes out at its slot as it
+  did with the engine's spin, and the wait sits where that spin did. The
+  engine's period (11.1, 5.56 ms) is shorter than the shortest frame the
+  patch's grid can start, which is the slot less the tolerance it keeps a
+  late frame within (12.5, 6.25 ms), so the engine's spin never waits. A cap
+  a quarter above the rate would give 6.67 ms at 120 and still wait after
+  such a frame. With the hook out, the cap is the rate again within one
+  watcher pass. Moving the cap alone, with the patch's wait still after
+  Present, made the presents wander by the game's own time: 13% of the
+  gaps were more than 0.5 ms off at 120.
+- **Measured** on the development PC (2026-11-27, Kamiki, 8 s windows, the two
+  settings alternated, with ReLimiter and without):
+  - The presents are as even as before: 8.3/8.4/8.4 ms (p1/p50/p99) at 120
+    and 16.7 at 60, with at most 0.1% of the gaps more than 0.5 ms off.
+  - The game's part of the frame is 0.6 to 0.7 ms, against 1.3 to 6.6 ms
+    with the engine's spin.
+  - The process uses 1 to 6 ms less CPU a frame at 120 and 0.5 to 2 at 60.
+  - A minute at 120 shows no frames late within the tolerance and no grid
+    restarts in the `pacing:` line.
+- **Checks** (`tools/verify_engine_limiter.py`, with `--break loose`, both in
+  the suite):
+  - The callbacks, the limiter's code (the cap, the divider, the
+    `OSFPSToTicks` call, the flag test, the yield, the start store) and the
+    cap's bytes decode as described.
+  - The DLL's choice of cap is right in all 32 states (rate, fix, the scene
+    control's `limiter stock`, the hook).
+  - The margin holds at 60 and 120.
+
+Two worker threads that spin
+----------------------------
+
+flower_kernel's `OSYieldThread` takes microseconds and sleeps `us / 1000`
+ms: it jumps to `Sleep`. Two of main.dll's worker loops yield 10 us between
+their polls, which is `Sleep(0)`. That returns at once whenever no other
+thread waits for the core, so each loop spins a full core from the boot to
+the exit: in play, in the menus and paused, at every rate, stock or patched.
+
+- **The request slots' thread** (`main+1B0040`, started at `1AF9EF`) walks
+  16 request slots, works through the filled ones, copies their buffers
+  back, and yields (`1B0158`).
+- **The package parser's thread** (`main+1417A0`, started at `14094A`)
+  takes a semaphore, parses a posted resource package if there is one
+  (chunks tagged DDS, EMD, EFF, PAC, SCP and so on), gives the semaphore
+  back, and yields (`141A30`). The semaphore's two calls and `Sleep(0)` put
+  half its time in the kernel.
+- **The fix.** The engine's other worker loops yield 1000 us, a real
+  `Sleep(1)` (the save data thread's, `142A73` and `151D1D`), and
+  `FixWorkerSpin` (the default) gives these two the same. With the patch's
+  `timeBeginPeriod(1)` a pass then takes 1 to 2 ms, so a job waits that
+  long at most to be picked up. The game's other short yields (four of
+  1 us, and the engine limiter's of 0) only wait while something is
+  pending, and none of them spins in play.
+- **Measured** on the development PC (2026-11-27, a per-thread profile of
+  the game in play at 120 in Kamiki; Windows' Balanced power plan):
+  - The process used 2.22 cores of CPU, 1.96 of them these two threads.
+    With the fix it uses 0.26 to 0.42 cores, by the spot. A frame costs 2.8
+    to 3.1 ms of CPU instead of 19.4 to 20.6. At F9's 30 the process uses
+    1.14 cores instead of 3.08 (the rest is mostly the engine's own limiter
+    spinning, the shipped 30 fps pacing).
+  - The game's part of the frame (0.64 to 0.70 ms) and the gaps between
+    presents (8.4/8.4/8.4 ms at p1/p50/p99) are the same.
+  - Without ReLimiter, the pacer's timer woke past its margin about four
+    times as often with these threads asleep. 0.2% of the waits ended more
+    than 0.5 ms past their slot, against 0.05% with them spinning (90 s of
+    each, alternated), and each such wait puts one present late and the
+    next early. With ReLimiter, which registers the frame thread with
+    MMCSS, the rate was 0.07 to 0.09% either way. No frame ran over its
+    slot, so the game never waits for these threads. `FixWakePriority`
+    registers the frame thread the same way, which brings it to 0.06 to
+    0.07% (see
+    "The pacer's late wakes").
+  - Area loads between Kamiki and Shinshu Field, both ways and alternated
+    with the stock yield, took the same time within a frame or two: 1.5 to
+    1.6 s one way, 2.4 s the other. Neither thread does much in an area
+    load; the main thread loads.
+  - The boot's loading screen (2.5 s) and a save's load (3.2 s) took as
+    long as in eight sessions before the fix (2.3 to 2.6 s and 3.1 to
+    3.2 s).
+- **What is left** in that scene (0.26 to 0.42 cores):
+  - The engine's controller thread lists every DirectInput device five
+    times a second, 12 to 17% of a core; `FixDeviceScan` takes that to
+    0.4% (see "The engine's device scan").
+  - The main thread (3 to 21% by the spot), a worker that runs each frame,
+    and the patch's own watcher (1 to 3%).
+- **Checks** (`tools/verify_worker_spin.py`, with `--break short`, both in
+  the suite):
+  - `OSYieldThread`'s code and arithmetic: 10 us is `Sleep(0)`, 1000 is
+    `Sleep(1)`.
+  - The two threads' starts and loops.
+  - Every `OSYieldThread` call in main.dll and its argument.
+  - The source's sites and values, and that no other patched range touches
+    the two sites.
+- The scene control's `workers stock|sleep` switches the yields live.
+
+The engine's device scan
+------------------------
+
+flower_kernel's `ControllerManager` starts a thread (its loop at
+`flower_kernel+27FE0`) that asks DirectInput for every attached device five
+times a second: `IDirectInput8W::EnumDevices` for every class with
+`DIEDFL_ATTACHEDONLY`, then `OSYieldThread(200000)`. That is how a
+controller plugged in or out mid-game is noticed. Each listing walks the
+system's HID devices (SetupAPI and CfgMgr calls, and a handle and requests
+to each), through the Steam overlay's and ReShade's hooks. On the
+development PC, where DirectInput lists 23 devices, that is about 29 ms of
+CPU a listing, 12 to 17% of a core for the whole session. Quitting waits
+for this thread, so a longer sleep would delay the quit by as much.
+
+- **The fix.** flower_kernel takes `DirectInput8Create` from this DLL, so
+  with `FixDeviceScan` (the default) the `IDirectInput8W` it gets is a
+  wrapper. Every method goes to DirectInput's object except `EnumDevices`.
+  That answers from the last real listing of the same class and flags
+  while the listing is current: begun more than 2 s after the last device
+  change Windows reported, and less than 5 s ago. The changes come from
+  `CM_Register_Notification`: any device interface arriving or leaving.
+  - In the 2 s after a change, while DirectInput's own view settles, every
+    scan lists afresh, as shipped. So a controller plugged in is still
+    seen within the engine's 200 ms.
+  - Without the notification (it failed to register), a listing holds 1 s.
+  - The engine's callback gets DirectInput's records in DirectInput's
+    order, and `DIENUM_STOP` ends the replay.
+- **Measured** (2026-11-27, at 120 in Kamiki): the controller thread uses
+  0.4% of a core instead of 12.3%. In the first minute, 274 scans were
+  answered with 11 listings. The menus and movement, through DirectInput's
+  keyboard, work as before. Plugging a controller in and out was not tried
+  on the development PC.
+- **Checks** (`tools/verify_device_scan.py`, with `--break changes`, both
+  in the suite):
+  - flower_kernel's scan loop, the quit's wait for it, and its import of
+    `DirectInput8Create` from `DINPUT8.dll`.
+  - The wrapper's IID and its eleven methods in `IDirectInput8W`'s order.
+  - The rule, on a fake DirectInput over 22 timed cases against a model of
+    it: listings kept and dropped, a device added, `DIENUM_STOP`, a failed
+    listing, no notification, `devscan stock`, and the wrapper's
+    references.
+- `FixDeviceScan=0` (and Passthrough) hands the game DirectInput's own
+  object. The scene control's `devscan stock|cached` switches live, and
+  `devscan` alone gives the scans, the listings and the changes so far.
+
+The pacer's late wakes
+----------------------
+
+The pacer's wait sleeps on a high-resolution timer until a margin before
+the slot, then spins the rest (see "Implementing 60 fps"). The margin is
+learned: the 99th percentile of the last 128 wakes' lateness, plus
+0.15 ms. A timer that fires later than the margin still delays the frame.
+Such a wait puts one present late and the next early, and these waits are
+nearly all of the gaps more than 0.5 ms off in the `frame work:` line. That
+line now counts them, with the timer's lateness percentiles.
+
+Measured on the development PC (2026-11-27, at 120 in Kamiki, 30 s
+windows, three of each, alternated):
+
+| Setup | Waits more than 0.5 ms past their slot |
+|---|---|
+| ReLimiter installed (it registers the frame thread with MMCSS), any setting below | 0.07 to 0.09% |
+| No ReLimiter, frame thread at normal priority | 0.18 to 0.23% |
+| No ReLimiter, frame thread registered with MMCSS as "Games" | 0.06 to 0.07% |
+| No ReLimiter, normal priority, the two worker loops spinning as shipped | 0.05% |
+
+- The timer is usually 0.28 ms late (the median), 0.6 to 0.7 ms at the
+  99th percentile, and 1 to 1.4 ms at the 99.9th. Its latest wakes were
+  2 to 4.7 ms late in every setup, so no margin short of a few ms (a spin
+  that long each frame) would cover them.
+- These made no difference with ReLimiter:
+  - sleeping in two stages, so the wake that times the frame starts from
+    a core already awake;
+  - a margin from the 99.9th percentile of 1024 wakes, which costs
+    0.6 ms more CPU a frame;
+  - the frame thread opted out of power throttling ("High QoS");
+  - `FixDeviceScan` on or off.
+- **The fix** (`FixWakePriority`, the default): after a second of pacing,
+  the patch registers the frame thread with MMCSS (Windows' multimedia
+  class scheduler) as "Games", which runs it at a raised priority, as
+  ReLimiter does for the thread that presents.
+  - It skips this when the thread already runs above normal priority
+    (another tool's registration: ReLimiter's comes with its first
+    Present). The log says which.
+  - The registration holds for the session, F9's 30 included, as
+    ReLimiter's does.
+  - The scene control's `mmcss on|off` puts the patch's own registration
+    in or out, live.
+
+The intro logos
+---------------
+
+After the boot's loading screen the game shows three logos (CAPCOM, HEXA
+DRIVE, CRIWARE) before the story scroll: about 16 s of each launch. A
+button cuts the logo on screen short, but each needs its own press.
+
+- **The title** is a static object, `cTitle` at `main+B74400`. Its state
+  machine (`main+600FF0`) dispatches on its byte `+14`, and the step within
+  a state is `+15`. The first time in a session, `main+5FF830` starts it
+  in state 0 (`main+601270`, the logos) and sets bit 27 of `main+B6ACC4`,
+  so a return to the title later goes to the story instead.
+- **State 0's first test** is bit 15 of the flags at `main+B6ACC8`. When
+  it is set, state 0 clears it and goes to state 2, what the last logo step
+  hands over to, before any logo is drawn. Nothing in `main.dll` sets that
+  bit, and every write to the word is a one-bit `lock cmpxchg`, so a bit
+  set early stays until state 0 takes it.
+- **The fix** (`SkipIntro`, the default): the patch sets the bit at its
+  install, a few seconds before the title starts. The install checks the
+  title's code first. If the title is already past its first step (an
+  install that came late), it leaves the bit alone, since a skip mid-logo
+  would leave that logo's sprite on screen.
+- **Measured** (2026-11-27): the story scroll began 5.4 s after the patch
+  was ready, instead of 23.5 s. The title, a save's load (3.2 s, as
+  before) and play went on as usual.
+- **Checks** (`tools/verify_skip_intro.py`, with `--break bit14`, both in
+  the suite): the dispatcher and its table, state 0's test and its skip
+  against the last logo step, the first entry's bit 27, every write to the
+  flags word (none sets bit 15), and the install's constants and byte
+  checks.
+
+Loading screens
+---------------
+
+An area change, and a save's load, shows the parchment loading screen:
+the NOW LOADING seal pulsing at the right, paw prints walking in from the
+left. The boot's first screen is the same object in another state.
+
+- **The screen** is `cCockLoading` at `main+B1D480`. It runs as a task of
+  its own (`main+437360`): each frame its update (vtable slot 3) and draw
+  (slot 4), then a wait of one frame (`4567C0`), until two bytes are set:
+  open (`main+B31980`, by `437030`, which also clears done) and done
+  (`main+B31981`, by `437110`, which the area loader calls once it has
+  finished). Every other write to them clears them.
+- **The load is counted in frames.** The loader does a step a frame and
+  polls between them, so it takes about as many frames at any rate: Kamiki
+  to Shinshu Field 187 frames (1.5 s at 120, 2.4 s at 60), back 285 (2.4 s,
+  4.1 s), a save's load 381 (3.2 s); about 4 s and 7.5 s at 30. There is no
+  minimum time, except with the loading screen's game on (bit 18 of
+  `main+B217C4`, a menu setting): then a button draws flowers or keeps time
+  with the paws, every 60 presses give a reward (five at most), and the
+  screen stays up 480 of U's ticks.
+- **Fast loading** (`FastLoading`, the default) runs those frames as fast
+  as they can be made while an area change's screen is open and not done,
+  at 60 and 120 and never with the screen's game on. The area change is
+  bit 15 of `main+B6B2AC`, set by the change's setup (`4896DE`) and cleared
+  by the area loader once it is done (`494A3E`). The file manager's own
+  NOW LOADING screen (opened at `1AF6DD` and `1AFB9F`) only opens with that
+  bit clear, so a stall of the file manager in play never runs fast. The
+  boot's screen is bit 4 of `main+B6B2B0`: the boot load (`4B52C0`) sets it
+  (`4B52ED`) just before it opens the screen, and the screen's close and its
+  task's exit clear it; nothing else sets it. Meanwhile:
+  - the pacer does not wait, and the engine's limiter goes to 1000;
+  - one frame a slot is shown. The others return from Present without
+    presenting, so no vsync, ReLimiter or driver limiter further down holds
+    them back (the first try, with every frame presented, ran at
+    ReLimiter's 152: 1.2 s instead of 1.5);
+  - the screen's own update runs once a slot, on the slots' cadence, so
+    its seal, its fade and its paws step as at the rate; the frames between
+    draw it as it is. The paws count once per 10 stock ticks, on a single
+    tick of the frame clock, which an update once a slot would only meet by
+    chance, so during fast loading the update hook keeps their count on a
+    clock at the rate (`fastPawsNext`), in the screen's states with paws (0
+    and 1; the boot's, 4, has none).
+- **Measured** (2026-11-27, at 120): Kamiki to Shinshu 1.5 s -> 0.3 s (268
+  frames at about 950 a second, 34 shown), back 2.4 s -> 0.4 s, a save's
+  load 3.2 s -> 0.6 s, the boot's screen 2.3 to 2.5 s -> 0.9 to 1.1 s (730
+  to 930 frames, 93 to 115 shown; it loads the game's core data, and some of
+  its frames wait on the disk), the paws a step every 0.33 s throughout. The fades
+  before and after are as they were. Through the load nothing moves, as at
+  the frame rate:
+  Amaterasu is placed at the entrance and waits there, the day clock stands
+  still, and both go on with the fade-in. The faster load polls more often
+  (268 frames instead of 187), in frames where nothing but the loader runs.
+- **The paws** (a fix): their step is paced twice, by `frame_clocks.h`
+  (the read at `4003E0` gets H(10,0), 0 only on a stock tick's first tick)
+  and by `world_anims.h`'s count at `40059A` (taken on the ticks with
+  `fc & (n - 1) == 0`). S's stock ticks began where its last rebase fell,
+  so the two met only when that was a multiple of n: at 120 the paws walked
+  in about one session of four, and 63 of the screens in the archived test
+  sessions never showed a step. S's stock ticks now begin where the counter
+  is 0 mod n (`scaledCounter`), the ticks F1's gates and the frame gates
+  count theirs on.
+- **Checks** (`tools/verify_fast_load.py`, in the suite with `--break bit14`
+  and `--break phase`): the task's loop and exit, every write to the open
+  and done bytes, every write to the area change's bit and the file
+  manager's test of it, every write to the boot's bit, the screen's game
+  bit, the paws' read, step and wrap, the source's constants and byte
+  checks, and the DLL's self-test: the install, `fastLoadFrame` over all 512
+  combinations of what it tests,
+  the once-a-slot cadence, and the paw clock against the screen's own step
+  at the rate through the real `frameClockStep` (2000 starts at 120 and 60,
+  a rebase on every phase). `tools/verify_frame_clocks.py` checks that S
+  and U step where the counter is 0 mod their rate, and
+  `tools/verify_loading_watch.py` steps the paws where `40059A` does.
+
+The top resolution
+------------------
+
+The game renders its 3D scene at one of ten sizes and stretches it to the
+back buffer, which in borderless and fullscreen is the display's own size.
+The largest is 3840x2160, so on a larger display the scene is 4K.
+
+- **The table** is ten `hx::Size {w, h}` at `main+7E7020`, built by
+  main.dll's static initializer `12BBE0`: 640x480, 800x600, 1024x768,
+  1280x720, 1360x768, 1366x768, 1600x900, 1920x1080, 2560x1440 and
+  3840x2160. `okami_cnf.ini`'s `WindowSize` is the index.
+- **Applying one**: `WindowControl::setResolution` (`164710`) takes the
+  largest entry that fits the display (`1639A0`, from index 9 down; in a
+  window `163B10`, the virtual desktop less 32 pixels) and creates the
+  render targets at it (`resizeRenderBuffers`, `164360`; the aspect resets
+  of `RespectControl` do the same). `requestResolution` (`1642C0`) stores
+  `+28` = the index and `+20` = 1, and `WindowControl::update` applies it on
+  the game's thread; the object is the static at `main+7E6B70`.
+- **The fix** (`NativeResolution`, the default): when the primary display's
+  largest 16:9 size is larger than 3840x2160, the install puts it at index 9
+  before the game first applies a resolution (it runs first of all), or
+  asks the game to apply index 9 again if it already has. The other nine
+  stay. The game reads the entry every time, so changing the resolution in
+  the menu and back works as before.
+- **The label**: the Display Settings show message `0x2C9` + the index
+  (`15C890`), fixed text such as "3840 x 2160px". A message is 16-bit glyph
+  codes (the digits `000D` + d, the space `0000`, x `0048`, p `0040`), then
+  the control code `A301` and the end code `8001`, looked up by `1C8A80`
+  on the object at `[main+79BEF8]`. The game rewrites its own refresh
+  rate's message (`0x2DA`) in place the same way. The patch learns each
+  character's glyph from the ten shipped labels (each must always get the
+  same one) and writes "W x Hpx" over `0x2D2`, from the watcher, whenever
+  it finds the shipped text there.
+- **Measured** (2026-11-27, a 5120x2880 desktop): the scene renders at
+  5120x2880 from the first frame (`render resolution:` in the log, `render`
+  in the scene control's `state`); the label reads "5120 x 2880px"; one step
+  left gives 2560x1440 and back gives 5120x2880 again. The title, the story
+  scroll, the menus, play and the Celestial Brush's paper look right. The
+  game's part of the frame is 0.68 ms and Present 0.04 ms at 120, with no
+  frame over the slot.
+- **The effects at 5K** (2026-11-28): the game's effect buffers are full,
+  half and quarter of the render size (`GXPacket::createRenderTarget`,
+  flower_kernel+C540; the two fixed 256x256 targets, 9 and 10, are CPU
+  read-back scratch). The same views were shot at 5120x2880, 1920x1080 and
+  1280x720 seconds apart, the size switched live through WindowControl's
+  request, and compared box-filtered to 1280 wide, where even 720p has the
+  detail. Nothing changes with the render size except the finest detail:
+  the ink outlines cover the same share of the picture at all three (36 to
+  39% of a house, 15 to 16% of a tree), the cave walls' soft focus and the
+  distant hills' haze match at every scale but the finest, the brush's
+  paper has the same grain (sharper at 5K), a frozen brush frame differs by
+  0.2 to 0.35 of 255 above the finest scale (two 5K shots: 0.00), and the
+  light outside the mirror's glowing disk matches from 30 to 80 px (within
+  20 px the lower sizes are 1 to 2% brighter, their softer edge).
+- **Limits**: in a window on such a display index 9 no longer fits, so the
+  largest there is 2560x1440 (4K before); 3840x2160 is no longer offered on
+  it; displays up to 4K are untouched. The game itself offers nothing
+  between the table's sizes, and nothing above the display.
+- **Checks** (`tools/verify_native_resolution.py`, in the suite with
+  `--break table` and `--break label`): the initializer's ten sizes, every
+  reference into the table (24, all accounted for), the pickers' start at
+  index 9, the request and its handling in `update`, the singleton, the
+  label's message ids and the lookup, `resizeRenderBuffers`'s 16-bit sizes,
+  the source's constants, and the DLL's self-test: the 16:9 size for 15
+  displays, the install for a 4K and a 5K display with the window control
+  not yet built, being built and built (its guard as MSVC's thread-safe
+  statics have it: 0, -1, then an epoch counting up from INT_MIN, so
+  negative), and the label written over message data built as
+  the game's (its control codes kept, the other labels untouched, nothing
+  written when a label is not "W x Hpx").
+
+Texture filtering
+-----------------
+
+Already 16x. `AFMode` 0 to 4 in `okami_cnf.ini` is 1x to 16x:
+`PCGraphicsSettings::Update` (`163520`) sets the device's allowed count to
+`1 << AFMode`, and flower_kernel's per-texture sampler setup (its call of
+`getAllowedAnisotropyRage` at `flower_kernel+30E30`) asks for anisotropic
+filtering at that ratio, except for textures whose description asks for
+another filter. The default, 4, is 16x; nothing to add.
 
 Hotkey toggle (F9)
 ------------------
@@ -1478,6 +1914,151 @@ The key is polled with `GetAsyncKeyState` (edge-triggered on the physical
 key state) from the patch's own thread, so it works with any input method;
 by default it only fires while the game window is in the foreground.
 
+Draw distance
+-------------
+
+`DrawDistance` (1 = as shipped, up to 6) draws placed objects farther: the
+grass tufts, bushes, signs, rocks and the rest of the scenery, and objects
+in general. The stage's own geometry is not affected. It is an option, not
+a speed fix, and applies at every rate, F9's 30 included.
+
+- **What decides it.** A placed model (`cModel` and all 780 classes under
+  it) is drawn while its view depth (`3E5F50`, the camera-space depth of its
+  position) is at most its own limit `+D72`, and it fades out over the last
+  `+D74` of that (`20C620`, vtable slot 1 of every one of them). The limits
+  are set per class: 1000 by default, 600 to 5000 for most others, 20000 for
+  the bosses, some from data. The patch multiplies the limit by k at the
+  seven places that read it to cull, fade, register and update an object
+  (`kDrawDistanceSites`). The other eleven readers stay as shipped: three
+  copies of a parent's limit into a child (scaling them would square k), a
+  floor of 2000, the fade width's setup, and six sound and activity ranges.
+  One of those, `ut90`'s at `227A45`, was scaled in 1.0.0 to 1.0.4: its
+  near/far state only starts, switches and stops a looping sound. The 304
+  classes with a cull of their own in slot 5 reach `cObjBase`'s (`20F1D0`)
+  from it, or never cull by distance at all (`cModel`'s own `20D030`,
+  `ut9a`'s `22A300`, `et00`'s `2E1620`), so the seven cover every placed
+  model's distance.
+- **What still limits it.** The camera's far plane is 60000 (`48326D`),
+  well past 5000 x 6. The fog is set per area (start `main+B699C0`, end
+  `+B699C4`, the floats `3E3CD3`/`3E3CDB` load into the fog constants), and
+  the game already skips multi-part models past the fog's end (`20C869`), so
+  the fog is the real ceiling. The view depth the culls compare is a 16-bit
+  word, so a scaled limit past 32767 (a boss's 20000 at x2) means never
+  culled by distance: the 16-bit stubs clamp it at 32767 and the 32-bit ones
+  never see a depth that large. Past 32767 the depth wraps in the stock game
+  too.
+- **In game.** `DrawDistanceKey` cycles the factor 1 -> 2 -> ... -> 6 -> 1
+  with a notice, and saves it as `DrawDistance`. The stubs read the factor
+  at every use, so it applies from the next frame; at 1 they compute what
+  the game does for every limit from 0 to 32767 (et08's load stub, the one
+  that caps at 32767, would differ for a negative limit; every limit the
+  code sets as a constant is positive). With a key the code goes in even at
+  `DrawDistance=1`.
+- **What it shows and costs.** A `fog:` line per area gives the fog's start
+  and end and how far a limit of 1000 and 5000 reach at the factor in force.
+  A `frame work:` line a minute while the patch paces gives each frame's
+  work against its slot (below); a factor change ends the window, so each
+  factor gets lines of its own.
+- **Checks** (`tools/verify_draw_distance.py`; `--break factor` and `--break
+  fog` must fail, both in the suite): a census of every reader of `+D72` in
+  `.text` (21: the 7, the 11 kept and 3 `cVec` calls on another class's
+  `+D70`), no way into a site past its first byte, the DLL's own install with
+  each stub decoded, the flags dead after each load stub, every site under
+  Unicorn against the original at k = 1..6 (1 008 runs), and the fog's two
+  loads, its `end - start` and the game's own compare at `20C869`.
+
+Scene control (in-game tests without a player)
+----------------------------------------------
+
+For checks that need the running game (what the draw distance shows, what a
+setting costs), `tools/scene.py` drives a test session, and the patch's
+scene control does what needs the game's own state. It is off unless the
+ini says `[Scene] Control=1`, which only `tools/scene.py`'s test ini does.
+
+- **The session.** `scene.py launch` saves the player's `okami_hackfix.ini`
+  in `okami_scene\`, writes the test ini (the player's plus `[Scene]
+  Control=1` and any `--set Section.Key=Value`), starts the game through
+  Steam and waits for the patch's `okami_scene\ready.txt`. `scene.py quit`
+  closes the game, puts the player's ini back, and archives the log, the
+  shots and the results in `.sessions/<time>/`.
+- **Commands** (`scene.py cmd "dd 3" "wait 2000" "shot field_x3"`): a batch
+  goes to `okami_scene\cmd.txt` (written as `cmd.tmp`, then renamed), the
+  watcher runs it in order, some commands over time, and answers in
+  `done-<id>.txt`, an `ok ...` or `error ...` line each. `dd K` (the draw
+  distance factor), `fps R` (30, 60 or 120, as F9, not saved), `wait MS`,
+  `work MS` (the frame work over MS, as in the `frame work:` line, with
+  presents per second), `shot NAME [W] [NITS] [auto|sdr|pq|scrgb]`, `fog`
+  (start, end, colour), `pos` (Amaterasu's position and state bytes),
+  `state` (the rate, the factor, the presents, the hook, the engine's cap,
+  where the patch waits, the worker yields, the device scan, the frame
+  thread's MMCSS registration and priority, the wake margin, and the render
+  resolution),
+  `limiter stock|loose` (the engine's limiter at the rate, as 1.0.4, or
+  `FixEngineLimiter`'s, not saved), `workers stock|sleep` (the two spinning
+  worker loops at the stock 10 us or `FixWorkerSpin`'s 1000 us, not saved),
+  `devscan [stock|cached]` (every device scan listing, or `FixDeviceScan`'s
+  list, not saved; with the scans, listings and device changes so far),
+  `mmcss on|off` (the patch's MMCSS registration of the frame thread in or
+  out, not saved), `fastload [on|off]` (fast loading, not saved; with the
+  frames run fast and shown so far and the screen's bytes), `log TEXT`.
+- **Shots.** In the shim before Present, the frame thread copies the back
+  buffer to a staging texture (resolving it first if multisampled), reads it
+  back on a later frame without waiting for the GPU, and hands it to a
+  worker thread. The worker box-filters it to `W` wide (1280 by default) in
+  linear light and writes an sRGB PNG through WIC. Any format a back buffer
+  takes here works: 8-bit (sRGB), R10G10B10A2 (HDR10: PQ and BT.2020 to
+  BT.709) and half float (scRGB), with HDR shown with `NITS` at white (203
+  by default) and clipped above. With RenoDX in the game folder the back
+  buffer is RenoDX's upgraded one, so the shot is what the display gets,
+  before ReShade's own effects. Shots work while the patch hooks Present
+  (60 and 120 fps; at F9's 30 the shim is out).
+- **Input** is `scene.py`'s: keys as DirectInput scan codes and relative
+  mouse moves through SendInput, and only while `okami.exe` owns the
+  foreground window. Anything else is refused before a single event is
+  sent, so no key can reach another program. `scene.py focus` tries to bring
+  the game to the front. `scene.py load [SLOT]` plays the menus from the
+  boot to a loaded save (the story scroll, the title, Continue, the slot,
+  Yes). `scene.py goto X Z` steers Amaterasu to world coordinates: it reads
+  the camera's facing from a short run, turns with the mouse (calibrated
+  each call), runs, and repeats, stopping at a loading screen.
+  `launch --aside FILE` sets another add-on aside for the session (a frame
+  limiter, say) and `quit` puts it back.
+- **What a cost reads like.** With `FixEngineLimiter` nothing waits inside
+  the game's part of the frame, so it is the game's CPU time: on the
+  development PC (RTX 5090, 5K, 8x MSAA, Kamiki) 0.6 to 0.7 ms at 60 and
+  120, with the GPU at 20 to 30%. ReLimiter (enforcement at SimulationStart)
+  would wait inside it too, but only for frames faster than its cap. With
+  `limiter stock` the game's part holds the engine's spin and reads 1.3 to
+  8 ms by the window, whatever the load. The process's CPU time is not the
+  frame's either, since other threads run beside it. At 120 in Kamiki the
+  process uses about 0.15 to 0.2 cores (1.3 to 1.8 ms of CPU a frame) with
+  `FixWorkerSpin` and `FixDeviceScan`, mostly the main thread and a worker
+  that runs each frame. Without `FixDeviceScan` (`devscan stock`) it is
+  0.1 core more, the controller thread listing devices. Without
+  `FixWorkerSpin` (`workers stock`) it is 2.2 cores, two worker loops
+  spinning a core each. `tools/thread_profile.py PID`
+  splits it by thread: each one's CPU, its start, and where the busiest
+  run. Presents per second, the frames
+  over the slot, the gaps between presents and the GPU's load (the sweep
+  samples `nvidia-smi`) complete the picture.
+- **The draw distance sweep** (`scene.py sweep`): for each heading, two shots
+  at the first factor a settle apart (the scene's own motion alone: grass,
+  water, cloud shadows, the day's light, the ink outlines' wavering), then
+  for each other factor a shot at the first factor and, a settle later, one
+  at that factor, then a `work` measure; a mouse turn to the next heading.
+  `tools/compare_shots.py` reads the pairs: the share of pixels that changed
+  in each (overall and by thirds of the frame) next to the first pair's,
+  the noise floor, and a contact sheet of each pair beside its difference.
+  Comparing every factor with one early shot measures the time between
+  them instead (cloud shadows alone moved 12% of the frame in a minute).
+- **Checks** (`tools/verify_shots.py`, with `--break white`, both in the
+  suite): the DLL's `OkamiShotSelfTest` converts a frame with a white, a
+  BT.709 red, a linear grey 0.18 and a black quarter in every format (HDR at
+  203 nits white) and must give 255, (255, 0, 0), 118 and 0 within 2. It
+  then sends the PQ frame through the real D3D11 copy and read-back on a WARP
+  device, and a 4x multisampled texture through the resolve; each PNG is
+  decoded and must hold the reported values.
+
 What the log tells you
 ----------------------
 
@@ -1496,6 +2077,71 @@ something is off:
   `ticks/s` is the engine's own frame counter (game speed), `presents/s`
   the frames the patch paced. Both should read ~60 in 60 fps mode and
   ticks/s ~30 in 30 fps mode.
+- `frame work: N frames in S s at R Hz: game avg .. ms (p50, p95, p99,
+  max), Present avg .. (max ..); F over the .. ms slot; presents every
+  p1/p50/p99 ms (max ..), O% more than 0.5 ms off; timer late
+  p50/p99/p99.9 .. ms (max ..) over W waits, L ended more than 0.5 ms past
+  their slot (max ..)`: a line a minute while the patch paces, with the
+  draw distance in force when it is in. Measured in the Present shim:
+  - The game's part runs from the later of the last Present's return and
+    the patch's last wait to the game's call of Present: its tick and draw
+    calls.
+  - Present's part blocks while the GPU is behind.
+  - The gaps run from one Present call to the next: the cadence the
+    display gets.
+  - The timer's lateness is how long after the wake it was asked for the
+    pacer's timer fired (the margin's spin covers that up to the margin).
+    The waits past their slot are the ones it did not cover; each puts one
+    present late and the next early (see "The pacer's late wakes").
+
+  Another limiter's wait lands inside the game's part: the engine's own
+  spin with `FixEngineLimiter=0`, and ReLimiter's (enforcement at
+  SimulationStart) when it binds. Otherwise the game's part against the
+  slot is the CPU headroom. Frames over the slot are the ones that slow the
+  game down; gaps off the period are frames that go out unevenly.
+- `engine limiter: cap A -> B (...)`: the engine's own limiter's cap as the
+  patch sets it: above the rate while the patch alone paces (waiting before
+  Present), at the rate when the engine paces too (`FixEngineLimiter=0`, or
+  the hook out), and the shipped 60 at F9's 30.
+- `worker yields: 2 of 2 loops sleep 1 ms between polls (...)`: at the
+  start, `FixWorkerSpin`'s two sites written (see "Two worker threads that
+  spin"). A site that does not hold the expected code is named and left
+  alone; with `FixWorkerSpin=0` the line says the loops yield as shipped.
+- `device scan: the engine's DirectInput scans are answered from a list
+  (...)`: when the game first creates DirectInput, with `FixDeviceScan`
+  (see "The engine's device scan"). Later, `device scan: Windows reports a
+  device added (N so far)` (a burst is one line) and `device scan:
+  DirectInput lists N devices (was M)` show a controller plugged in or out
+  being seen.
+- `skip intro: the CAPCOM, HEXA DRIVE and CRIWARE logos are skipped (...)`
+  at the start, with `SkipIntro` (see "The intro logos"). Instead, `the
+  title has already started` or `is not the title's logo state as
+  expected` means the logos stay.
+- `fast loading: on (...)` at the start, or `off (FastLoading=0 ...)`; or
+  `the loading screen's loop is not as expected; off`.
+- `native resolution: the top resolution, 3840x2160, is now WxH for this WxH
+  display` at the start, with `NativeResolution` on a display larger than 4K
+  (or why not: `not larger than 4K`, `not as expected`), then `the top
+  resolution's label (message 0x2D2) reads "W x Hpx"` once the messages are
+  loaded. `render resolution: WxH` whenever the scene's size changes.
+- `present hooked: vtable ...`: once, for ReShade's proxy when ReShade is in
+  (`dxgi.dll+43AB50` with ReShade 6.8). `present: swap chain vtable ... is
+  another layer's copy of the hooked vtable ...` means a layer such as
+  ReLimiter 4.1 copied it and its calls go through; `warn: present on an
+  unknown vtable ... failed` means frames are not reaching the screen.
+- `loading screen: T s, N updates (R/s) | dot every ... | sign pulse ... |
+  fps=.. clocks=/n steps=.. | fast: F frames, S shown | object ...` once a
+  screen has closed: how long it was up, the paws' and the seal's rates
+  against stock (they should read OK), and how many frames fast loading ran
+  (`fast: not this screen` for one that is not run fast, `fast: off`
+  without it).
+- `frame thread: registered with MMCSS as Games (priority 0 -> 9)` about a
+  second into pacing, with `FixWakePriority` (see "The pacer's late
+  wakes"), or `frame thread: already at priority 14 (another tool's MMCSS
+  registration ...)` when ReLimiter or another tool did it first.
+- `fog: A to B here; at draw distance xk a limit of 1000 reaches ...`: the
+  area's fog, when the draw distance is in, once per area (or a 5% change)
+  and at each factor change.
 - `EXCEPTION ... at <module+offset>` is logged for the first hard faults in
   the process, so a crash report can say which module faulted.
 
@@ -1610,9 +2256,13 @@ Notes / limitations
 - The ladder only has power-of-two rungs: 30, 60, 120, 240. There is no 90 fps
   option, because the duration shift has to be an integer shift count and the
   action timer mask has to be a power of two minus one.
-- Frame pacing in 60 fps mode is a fixed 16.667 ms step enforced by the
-  patch. A machine that cannot sustain 60 fps will show dropped steps rather
-  than smooth 30 fps.
+- Frame pacing is a fixed step (16.667 ms at 60, 8.333 at 120) enforced by
+  the patch, and the game advances one step per frame. A machine that cannot
+  sustain the rate runs as fast as it can, and the game runs that much
+  slower: 9 ms a frame at 120 is 111 fps, the game at 93% speed. Any other
+  frame limiter (ReLimiter, RTSS, the driver's) must be set at or above the
+  patch's rate, and its background cap slows the game while the window is in
+  the background.
 - Presentation in 60 fps mode is asynchronous by default (`SyncInterval=0`).
   On a variable-refresh display (G-Sync / FreeSync) this is tear-free and
   perfectly smooth. On a fixed-refresh display a tear line may occasionally
@@ -1641,6 +2291,7 @@ Project layout
     tools/find_*.py         generate the patch site tables from main.dll
     tools/check_patch_sites.py  validate every table against the game binary
     tools/check_defaults.py  every fix family the coverage counts is on for players
+    tools/check_count_tests.py  guard count rows whose register is re-tested
     tools/pcode_census.py   Ghidra p-code census: every self-updating store and clock read
     tools/animation_inventory.py  census -> docs/animation/{sites,clock_reads}.csv, summary.md
     tools/ghidra_lines.py   decompile functions with an instruction RVA on every line
@@ -1662,6 +2313,168 @@ Project layout
 
 Changelog
 ---------
+
+**1.0.5** - frame pacing and CPU use.
+- Fixed: a frame that took longer than its period made the next one wait a
+  whole period more. The grid restarted one period after the late frame, so
+  a PC that needed a little more than 8.3 ms a frame at 120 lost a period on
+  every such frame: at 9 ms a frame it ran at 58 fps, the game at half speed,
+  and frames of 5 to 9 ms ran at 102. A late frame now starts the next one at
+  once: 9 ms a frame runs at 111 fps, and 5 to 9 ms at 120.
+- Late by up to a quarter of a period (0.5 ms at least), a frame keeps the
+  grid, so small overruns cost no game time; a later one restarts the grid
+  from that moment, with no catch-up burst.
+- A grid left stale by a rate change restarts instead of waiting for a slot
+  that may be seconds ahead, so no wait is longer than two periods.
+- The timer is asked to wake early by what it measures its own lateness to
+  be (the 99th percentile of the last 128 waits plus 0.15 ms, from 0.5 to
+  2 ms) instead of a fixed 0.5 ms, so a timer that wakes late on a busy
+  system costs a short spin instead of a late frame.
+- The rules are ReLimiter's (MIT). A `pacing:` log line each minute while
+  the patch paces, when a frame was late or the margin moved, gives the
+  late frames, the grid restarts and the margin. `tools/verify_pacing.py`,
+  in the suite with `--break old`, runs the rules on simulated frames.
+- Fixed: at 60 and 120 the engine's own frame limiter paced as well as the
+  patch, at the same rate. Its spin, right before Present, kept a core busy
+  and took whatever time the patch's grid left, so the patch seldom waited.
+  The engine's limiter is now set half again above the rate, where it never
+  waits, and the patch waits just before Present instead of after it, so
+  each frame still goes out at its slot. On the development PC the presents
+  are as even as before (8.3/8.4/8.4 ms at 120), the game's part of the
+  frame is its real work (0.6 to 0.7 ms, against 1.3 to 6.6), and the
+  process uses 1 to 6 ms less CPU a frame at 120. `FixEngineLimiter=0`
+  keeps the old way. `tools/verify_engine_limiter.py`, in the suite with
+  `--break loose`, checks the limiter's code and the margins.
+- Fixed: two of the engine's worker threads each kept a CPU core busy for
+  the whole session, at every rate and paused or not, also in the
+  unpatched game. Between their checks for work they yield 10 us, which
+  the engine turns into `Sleep(0)`, a call that returns at once when
+  nothing else waits for the core. They now sleep 1 ms, as the engine's
+  other workers do. On the development PC the game in play at 120 uses
+  0.26 to 0.42 cores of CPU instead of 2.2, with the load times the same.
+  `FixWorkerSpin=0` leaves them as shipped.
+  `tools/verify_worker_spin.py`, in the suite with `--break short`, checks
+  the loops and the sites.
+- Fixed: the engine's check for controllers plugged in or out listed every
+  DirectInput device five times a second: about 29 ms of CPU each time on
+  the development PC, 12 to 17% of a core. It is now answered from a list,
+  listed again 2 s after Windows reports a device added or removed, and
+  every 5 s. A controller plugged in is still seen within 200 ms.
+  `FixDeviceScan=0` leaves it as shipped. `tools/verify_device_scan.py`,
+  in the suite with `--break changes`, checks the engine's code and the
+  list's rules.
+- New: after a second of pacing, the patch registers the game's frame
+  thread with Windows' multimedia scheduler (MMCSS) as "Games", as
+  ReLimiter does, unless another tool already has. With the worker threads
+  above asleep, the pacer's timer at normal priority woke too late for its
+  slot on 0.2% of frames, against 0.05% with them spinning; registered, it
+  is 0.06 to 0.07%. `FixWakePriority=0` leaves the thread as it is.
+- New: the CAPCOM, HEXA DRIVE and CRIWARE logos at the boot are skipped,
+  so the story scroll starts some 18 s sooner. The patch uses the title's
+  own skip, a flag bit the game tests before the first logo but never
+  sets. `SkipIntro=0` keeps the logos. `tools/verify_skip_intro.py`, in
+  the suite with `--break bit14`, checks the title's code.
+- New: the loading screens between areas, and a save's, last only as long
+  as the loading takes: at 120, 0.3 to 0.6 s instead of 1.5 to 3.2 s (at
+  60, 2.4 to 4.1 s before). The game loads a step a frame, so the patch
+  lets those frames run as fast as they can be made, shows one a slot, and
+  keeps the screen's own animation at its pace. Only while an area change's
+  screen is up, at 60 and 120, and never with the loading screen's game on.
+  `FastLoading=0` keeps them at the frame rate. `tools/verify_fast_load.py`,
+  in the suite with two breaks, checks the screen's code and the patch's.
+- New: the first loading screen at the start is fast too: about a second
+  instead of 2.3 to 2.5 s at 120.
+- New: on a display larger than 4K, the game's highest resolution becomes
+  the display's own (5120 x 2880 on a 5K display, instead of 3840 x 2160
+  stretched up), and the Display Settings show it. `NativeResolution=0`
+  keeps 3840 x 2160. `tools/verify_native_resolution.py`, in the suite with
+  two breaks, checks the resolution code and the patch's.
+- Fixed: with ReLimiter 4.1 installed the game showed only a white window at
+  60 and 120 (every earlier version too). While ReShade's add-ons set up the
+  game's swap chain, the patch hooked the native swap chain's class vtable;
+  ReLimiter 4.1 copies that vtable onto the swap chain and calls through the
+  copy, which the patch did not recognise, so every frame's Present failed.
+  The patch now hooks a swap chain only once the game has held it for half a
+  second, recognises a copy of a vtable it hooked by the methods they share,
+  and passes such calls on. `tools/verify_present_chain.py`, in the suite
+  with two breaks, plays it through on a fake swap chain.
+- Fixed: the paw prints on the loading screen usually did not walk at 60
+  and 120 (since 1.0.0): two of the patch's fixes paced their step, and they
+  only agreed on which tick to take it in about one session of four at 120.
+  The frame clock's stock ticks now start on the ticks the other fixes count
+  on.
+- Fixed: at process exit the patch took its log's lock to close the file.
+  A thread that had died inside a log call could have held the lock and
+  hung the exit. The log is flushed every line, so at exit it is left to
+  Windows.
+- Fixed (testing): the input harness read its script's `[Harness] StepN`
+  lines from `okami.ini` only, so a script in `okami_hackfix.ini` was
+  ignored and the built-in one ran. It now reads the ini the config came
+  from; `tools/verify_harness_script.py` checks both files.
+- The cave self-test (`tools/verify_cave_pressure.py`) asks for the
+  installs' real sizes, taken from the tables and the generated headers.
+  The typed-in sizes had gone short: 45 KB for the world animations' 292 KB
+  pool. It now checks the crowded case twice. With the first chunk
+  reserved as at `main.dll`'s mapping, every install fits. Without it,
+  every install that fits a 64 KB granule does, and the world animations'
+  pool is noted as needing the first chunk.
+- `pixi.toml`'s analysis environment includes unicorn, which ten of the
+  suite's checks need.
+- A `frame work:` log line each minute while the patch paces gives how much
+  of each frame's slot goes to the game's own part (its tick and draw
+  calls, and any other limiter that waits inside it: average, median, 95th
+  and 99th percentile, maximum) and to Present (the GPU), the frames over
+  the slot, how evenly the frames go out (the gaps between presents), and
+  the pacer's timer: how late it fired, and the waits that ended past their
+  slot.
+- Fixed: `DrawDistance` also stretched one object's sound range. `ut90`'s
+  near/far state (`227A45`) only starts, switches and stops its looping
+  sound, like the five sound and activity ranges the option already left as
+  shipped. It is left as shipped too: seven sites, not eight.
+- New: `DrawDistanceKey` cycles the draw distance 1 -> 6 in game, with a
+  notice, and saves it; `fog:` log lines give each area's fog and how far
+  the usual limits reach at the factor in force (the fog is the real
+  ceiling: the camera's far plane is 60000).
+- Fixed: a key name the patch did not know became F9, so a typo in any
+  other key's name also cycled the frame rate. It now turns that key off;
+  only `ToggleKey` falls back to F9.
+- New for testing (off for players): the scene control (`[Scene] Control`)
+  and `tools/scene.py`, which run a test session without a player. They
+  start the game, give it keys and mouse moves, change the draw distance,
+  the rate, the engine's limiter, the worker yields, the device scan and
+  the frame thread's MMCSS registration, measure the frame work and take
+  screenshots, and
+  `tools/compare_shots.py` compares a draw distance sweep's shots. See
+  "Scene control".
+
+- Guarded bare `count` register re-tests flagged in code review
+  (`cCockHappyPoint` `3FE1F0`, `cCockMapTitle` `4022B2`,
+  `cSubScrStatus` `43500D`/`4351B0`/`435352`/`4354F6`, `et74` `2F6BB7`)
+  plus `anc7` `202180` with 12 `notyet`/`notyetb` rows in
+  `src/world_anims.h`, added `0x3FE1F2` to
+  `early_countdowns.RESTING_REVIEWED`, and added
+  `tools/check_count_tests.py` (`--check` / `--break notyet`, wired into
+  `tools/run_suite.sh`).
+
+- Removed loop-count pacing from `em13`/`em14` `261AC0` state 6
+  (`261BE1`, `261C2E`) via `tools/event_counters.py` `NOT_PACED` after
+  offline Blowfish decryption of `em/em13.dat` and `em/em14.dat`
+  confirmed slots 12 and 13 loop (`mtb3` `byte 7 bit 0 = 1`); extended
+  `tools/survey_event_counters.py` to enforce `NOT_PACED` across
+  `all_world_sites()` as well.
+
+- Fixed 31 remaining per-tick timing sites in `tools/gen_world_anims.py`
+  (`src/world_anims.h`, `4,250` sites total): the event script cutscene
+  sequencer clock (`EventVm_StepCut` `135537`, `nextTime = time + 1.0f`
+  each tick, now scaled so `ev*.dat` cutscenes keep stock pace while
+  interpolating smoothly), five boss homing-missile forward steps
+  (`26B80C`, `281E99`, `2B4B40`, `5DBE6C`, `5E9D75` via `dstarg`
+  extended to `mulss xmm, m32`), six boss-projectile Euler loops
+  (`26B160` mode 4, `29B300` modes 2 and 3 plus the `29BBD0` Galestorm
+  push, `2B4800` modes 4 and 5, `5D4090` mode 4), two late-phase
+  sub-object moves (`5E9715`, `5F4333`), and `em81` frame 45's float
+  equality effect spawn (`2D6F50`, `notyet` extended to
+  `ucomiss`/`comiss` followed by `jp`/`jne`).
 
 **1.0.4** - the battle clock.
 - Fixed: a battle's time counted on every tick, four times as fast at 120

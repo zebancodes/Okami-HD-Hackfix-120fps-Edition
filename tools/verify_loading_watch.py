@@ -7,8 +7,10 @@ the check that vtable main+6AFF88 slot 3 holds cCockLoading's update, and the
 write of the wrapper into it -- then plays the watch a simulated loading screen
 on a synthetic clock in four cases: stock 30, 120 without the fixes, 120 and 60
 with them (the dots on the counter frame_clocks.h gives their read, through the
-DLL's real frameClockStep). The watch has to read stock, stock, stock and 4x
-fast, and a screen has to close half a second after its last update.
+DLL's real frameClockStep, and in the fixed runs stepped only on the ticks
+world_anims.h's count at 40059A takes, fc & (n - 1) == 0, as in the game). The
+watch has to read stock, stock, stock and 4x fast, and a screen has to close
+half a second after its last update.
 
     .venv/Scripts/python tools/verify_loading_watch.py [--dll .build/bin/dinput8.dll]
 """

@@ -42,7 +42,7 @@ set_target_properties(
 
 target_compile_definitions(dinput8_proxy PRIVATE
     WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
-target_link_libraries(dinput8_proxy PRIVATE user32 winmm)
+target_link_libraries(dinput8_proxy PRIVATE user32 winmm ole32)
 
 if(MSVC)
     # cl.exe / clang-cl

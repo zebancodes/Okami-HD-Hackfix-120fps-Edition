@@ -61,6 +61,25 @@ job fail cave_pressure_break_old tools/verify_cave_pressure.py --break old
 job pass check_patch_sites tools/check_patch_sites.py
 job pass check_defaults tools/check_defaults.py
 job fail check_defaults_break_integers tools/check_defaults.py --break integers
+job pass pacing tools/verify_pacing.py
+job fail pacing_break_old tools/verify_pacing.py --break old
+job pass engine_limiter tools/verify_engine_limiter.py
+job fail engine_limiter_break_loose tools/verify_engine_limiter.py --break loose
+job pass present_chain tools/verify_present_chain.py
+job fail present_chain_break_copy tools/verify_present_chain.py --break copy
+job fail present_chain_break_settle tools/verify_present_chain.py --break settle
+job pass worker_spin tools/verify_worker_spin.py
+job fail worker_spin_break_short tools/verify_worker_spin.py --break short
+job pass device_scan tools/verify_device_scan.py
+job fail device_scan_break_changes tools/verify_device_scan.py --break changes
+job pass skip_intro tools/verify_skip_intro.py
+job fail skip_intro_break_bit14 tools/verify_skip_intro.py --break bit14
+job pass fast_load tools/verify_fast_load.py
+job fail fast_load_break_bit14 tools/verify_fast_load.py --break bit14
+job fail fast_load_break_phase tools/verify_fast_load.py --break phase
+job pass native_resolution tools/verify_native_resolution.py
+job fail native_resolution_break_table tools/verify_native_resolution.py --break table
+job fail native_resolution_break_label tools/verify_native_resolution.py --break label
 job pass player_anim_rates tools/verify_player_anim_rates.py
 for b in walk reg; do
     job fail player_anim_rates_break_$b tools/verify_player_anim_rates.py --break "$b"
@@ -93,6 +112,8 @@ for s in mode_reads turn_limits turn_steps flag_reads double_pacing event_counte
 done
 job pass survey_frame_events tools/frame_events.py --check
 job pass early_countdowns tools/early_countdowns.py --check
+job pass count_tests tools/check_count_tests.py --check
+job fail count_tests_break_notyet tools/check_count_tests.py --check --break notyet
 job pass uncensused tools/find_uncensused.py --check
 job pass trace_steps tools/trace_steps.py --check
 job fail trace_steps_break_rows tools/trace_steps.py --check --break rows
@@ -108,6 +129,10 @@ for v in menu_transitions const_pools frame_clocks day_clock integer_skips shado
     job pass $v tools/verify_$v.py
 done
 job fail enemy_watch_break_sample tools/verify_enemy_watch.py --break sample
+job fail draw_distance_break_factor tools/verify_draw_distance.py --break factor
+job fail draw_distance_break_fog tools/verify_draw_distance.py --break fog
+job pass shots tools/verify_shots.py
+job fail shots_break_white tools/verify_shots.py --break white
 wait
 
 {

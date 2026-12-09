@@ -1288,6 +1288,8 @@ site,verdict,note
 260ED5,once,an action's sub-state (+E36) stepped as its animation starts or ends
 2617E5,once,an action's loop count stepped when its animation ends (239420)
 261B5A,once,an action's sub-state (+E36) stepped as its animation starts or ends
+261BE9,stock,"stock: counts loops of a motion: em14 261AC0 state 6 (+12C0 -= +1080 behind 239420) wraps once per 16-frame looping mtb3 (em14.dat RUNOFS64+0x60/+0x68, byte 7 bit 0 = 1), so it runs as stock at any rate (tools/event_counters.py NOT_PACED; was paced by world actor srcx 261BE1 until 1.0.5)"
+261C36,stock,"stock: counts loops of a motion: em13 261AC0 state 6 (+12C0 -= +1080 behind 239420) wraps once per 16-frame looping mtb3 (em13.dat RUNOFS64+0x60/+0x68, byte 7 bit 0 = 1), so it runs as stock at any rate (tools/event_counters.py NOT_PACED; was paced by world actor srcx 261C2E until 1.0.5)"
 261C7F,follows,"em13/em14 261AC0: heading += +EF4, the root rotation the motion advance writes each tick"
 2624B5,once,an action's loop count stepped when its animation ends (239420)
 262BC0,once,an action's sub-state (+E36) stepped as its animation starts or ends

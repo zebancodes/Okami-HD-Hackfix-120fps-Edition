@@ -13,7 +13,8 @@ Nothing on disk is changed. Made for Steam build 6990973.
 Steam Deck / Proton.
 
 **NOTICES:** if Microsoft Defender detects it as a virus, it is a false positive, you may need to restore the DLL if Defender quarantines it.
-The .ini also has some features that may not work, that are a side WIP, like draw distance etc...
+
+**Draw distance:** `DrawDistance=2` in `okami_hackfix.ini` draws grass, scenery and objects twice as far, so they stop popping in near you (2 is recommended; up to 6, and 1 is as shipped).
 
 ☕Like the work? Consider buying me a coffee! ko-fi.com/zebancodes ☕
 

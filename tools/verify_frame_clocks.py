@@ -256,14 +256,29 @@ def check_clocks(rows, holds):
             for which, rate in (("S", seg[0]["n"]), ("U", seg[0]["n60"])):
                 last = prev[which] if prev is not None and prev["on"] else None
                 steps = []
-                for r in seg:
+                misaligned = None
+                for i, r in enumerate(seg):
                     if last is not None and r[which] - last not in (0, 1):
                         probs.append("%s: %s jumps by %d at tick %d"
                                      % (name, which, r[which] - last, r["tick"]))
                         break
                     if last is not None and r[which] != last:
-                        steps.append(r["tick"])
+                        # the step at the change itself starts the grid; the
+                        # first period after it may be short (to the next
+                        # multiple of the rate), the others are whole
+                        if i > 0:
+                            steps.append(r["tick"])
+                        # past the change itself, a step lands where the
+                        # counter is 0 mod the rate: the tick F1's gates
+                        # (fc & mask) count, so a count gated by a hold
+                        # counter as well (the loading screen's paws, H(10,0)
+                        # and world_anims.h's 40059A) meets it
+                        if i > 0 and r["counter"] % rate and misaligned is None:
+                            misaligned = r
                     last = r[which]
+                if misaligned is not None:
+                    probs.append("%s: %s steps at tick %d, counter %d, not a multiple of %d"
+                                 % (name, which, misaligned["tick"], misaligned["counter"], rate))
                 gaps = {b - a for a, b in zip(steps, steps[1:])}
                 if len(seg) >= 3 * rate and gaps != {rate}:
                     probs.append("%s: %s steps every %s ticks, want %d"

@@ -34,9 +34,12 @@
 #include <windows.h>
 #include <objbase.h>  // REFIID, LPUNKNOWN
 #include <dxgi.h>
+#include <d3d11.h>     // the scene control's screenshots (shotOnPresent)
+#include <wincodec.h>  // their PNG encoder (WIC)
 #include <mmsystem.h>  // timeBeginPeriod
 #include <tlhelp32.h>  // thread snapshots, for suspendOthers
 
+#include <algorithm>  // nth_element, for the wake margin
 #include <cctype>
 #include <cmath>
 #include <cstdarg>
@@ -45,8 +48,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <new>     // std::nothrow, for the shot's hand-off
+#include <vector>  // OkamiShotSelfTest's frames
 
-#define OKAMI_HACKFIX_VERSION "1.0.4"
+#define OKAMI_HACKFIX_VERSION "1.0.5"
 
 static bool readableRange(const void* p, size_t n);  // defined with the probes
 static uint8_t* allocNear(uint8_t* nearTo, size_t size);  // defined with the patch helpers
@@ -305,6 +310,16 @@ struct Config {
     bool fixAirAccel = true;   // airborne acceleration needs ts^2, not ts
     bool fixStickDrift = true; // the stick's steering in the wall recoil (+0x10E8), k^ts gain
     int drawDistance = 1;      // placed objects' draw limit +D72 times this (1 = stock, max 6)
+    UINT drawKeyVk = 0;        // hotkey cycling the draw distance 1..6 in game (0 = none)
+    char drawKeyName[32] = "None";
+    bool sceneControl = false;  // [Scene] Control: run commands from okami_scene\cmd.txt
+    bool fixEngineLimiter = true;  // the engine's own limiter half again above the rate at 60/120
+    bool fixWorkerSpin = true;     // two engine worker loops sleep 1 ms between polls, not Sleep(0)
+    bool fixDeviceScan = true;     // the engine's device scan (5 a second) answered from a list
+    bool fixWakePriority = true;   // the frame thread registered with MMCSS ("Games") while pacing
+    bool skipIntro = true;         // the boot's CAPCOM / HEXA DRIVE / CRIWARE logos skipped
+    bool fastLoading = true;       // area changes' loading screens run as fast as they load
+    bool nativeResolution = true;  // above 4K, the top resolution is the display's own
     bool fixAirGates = true;   // per-tick speed thresholds in the jump path
     bool fixHoistDecay = true; // speed damps whose factor sits in a register
     bool fixTurnRate = true;   // the angular approach every actor turns with
@@ -393,7 +408,15 @@ static UINT parseVk(const char* s) {
             return e.vk;
         }
     }
-    return VK_F9;
+    return 0;  // not a key name: off (ToggleKey falls back to F9 itself)
+}
+
+// Empty, None, Off or 0: a key the ini turns off on purpose.
+static bool isNoKeyName(const char* s) {
+    while (*s && isspace((unsigned char)*s)) {
+        s++;
+    }
+    return !*s || !_stricmp(s, "None") || !_stricmp(s, "Off") || !strcmp(s, "0");
 }
 
 // The release defaults leave the development features off; Developer=1 (or a
@@ -418,17 +441,26 @@ static void applyReleaseDefaults() {
     snprintf(g_cfg.fixToggleName, sizeof(g_cfg.fixToggleName), "None");
 }
 
+// The ini a config is read from in `dir` (with its trailing backslash):
+// okami_hackfix.ini, or the development-era okami.ini when only that one
+// exists (true then). The harness's script comes from the same file.
+static bool configIniIn(const char* dir, char* ini, size_t n) {
+    snprintf(ini, n, "%sokami_hackfix.ini", dir);
+    if (GetFileAttributesA(ini) != INVALID_FILE_ATTRIBUTES) {
+        return false;
+    }
+    char legacy[MAX_PATH];
+    snprintf(legacy, sizeof(legacy), "%sokami.ini", dir);
+    if (GetFileAttributesA(legacy) == INVALID_FILE_ATTRIBUTES) {
+        return false;
+    }
+    snprintf(ini, n, "%s", legacy);
+    return true;
+}
+
 static void loadConfig() {
     char ini[MAX_PATH];
-    snprintf(ini, sizeof(ini), "%sokami_hackfix.ini", g_baseDir);
-    if (GetFileAttributesA(ini) == INVALID_FILE_ATTRIBUTES) {
-        char legacy[MAX_PATH];
-        snprintf(legacy, sizeof(legacy), "%sokami.ini", g_baseDir);
-        if (GetFileAttributesA(legacy) != INVALID_FILE_ATTRIBUTES) {
-            snprintf(ini, sizeof(ini), "%s", legacy);
-            g_cfg.iniLegacy = true;
-        }
-    }
+    g_cfg.iniLegacy = configIniIn(g_baseDir, ini, sizeof(ini));
     snprintf(g_cfg.iniPath, sizeof(g_cfg.iniPath), "%s", ini);
     const char* sec = "Main";
     if (GetFileAttributesA(ini) == INVALID_FILE_ATTRIBUTES) {
@@ -447,6 +479,11 @@ static void loadConfig() {
     GetPrivateProfileStringA(sec, "ToggleKey", "F9", g_cfg.toggleName,
                              sizeof(g_cfg.toggleName), ini);
     g_cfg.toggleVk = parseVk(g_cfg.toggleName);
+    if (!g_cfg.toggleVk && !isNoKeyName(g_cfg.toggleName)) {
+        logf("config: ToggleKey=%s is not a key name, F9 instead", g_cfg.toggleName);
+        g_cfg.toggleVk = VK_F9;
+        snprintf(g_cfg.toggleName, sizeof(g_cfg.toggleName), "F9");
+    }
     g_cfg.requireFocus = GetPrivateProfileIntA(sec, "RequireFocus", 1, ini) != 0;
     g_cfg.beep = GetPrivateProfileIntA(sec, "Beep", 1, ini) != 0;
     g_cfg.syncInterval = (UINT)GetPrivateProfileIntA(sec, "SyncInterval", 0, ini);
@@ -524,6 +561,18 @@ static void loadConfig() {
     } else if (g_cfg.drawDistance > 6) {
         g_cfg.drawDistance = 6;  // 5000 x 6 still fits the 16-bit compares
     }
+    GetPrivateProfileStringA(sec, "DrawDistanceKey", "None", g_cfg.drawKeyName,
+                             sizeof(g_cfg.drawKeyName), ini);
+    g_cfg.drawKeyVk = parseVk(g_cfg.drawKeyName);
+    if (!g_cfg.drawKeyVk && !isNoKeyName(g_cfg.drawKeyName)) {
+        logf("config: DrawDistanceKey=%s is not a key name, off", g_cfg.drawKeyName);
+    } else if (g_cfg.drawKeyVk && g_cfg.drawKeyVk == g_cfg.toggleVk) {
+        logf("config: DrawDistanceKey=%s is the frame rate's key too, off", g_cfg.drawKeyName);
+        g_cfg.drawKeyVk = 0;
+    }
+    if (!g_cfg.drawKeyVk) {
+        snprintf(g_cfg.drawKeyName, sizeof(g_cfg.drawKeyName), "None");
+    }
     g_cfg.fixAirGates = GetPrivateProfileIntA(sec, "FixAirGates", 1, ini) != 0;
     g_cfg.fixHoistDecay = GetPrivateProfileIntA(sec, "FixHoistDecay", 1, ini) != 0;
     g_cfg.fixTurnRate = GetPrivateProfileIntA(sec, "FixTurnRate", 1, ini) != 0;
@@ -569,6 +618,16 @@ static void loadConfig() {
     if (!_stricmp(g_cfg.markName, "None")) {
         g_cfg.markVk = 0;
     }
+    // [Scene]: for tools/scene.py's test sessions only (it writes this key
+    // into a test ini and restores the player's afterwards)
+    g_cfg.sceneControl = GetPrivateProfileIntA("Scene", "Control", 0, ini) != 0;
+    g_cfg.fixEngineLimiter = GetPrivateProfileIntA(sec, "FixEngineLimiter", 1, ini) != 0;
+    g_cfg.fixWorkerSpin = GetPrivateProfileIntA(sec, "FixWorkerSpin", 1, ini) != 0;
+    g_cfg.fixDeviceScan = GetPrivateProfileIntA(sec, "FixDeviceScan", 1, ini) != 0;
+    g_cfg.fixWakePriority = GetPrivateProfileIntA(sec, "FixWakePriority", 1, ini) != 0;
+    g_cfg.skipIntro = GetPrivateProfileIntA(sec, "SkipIntro", 1, ini) != 0;
+    g_cfg.fastLoading = GetPrivateProfileIntA(sec, "FastLoading", 1, ini) != 0;
+    g_cfg.nativeResolution = GetPrivateProfileIntA(sec, "NativeResolution", 1, ini) != 0;
     // These live in [Harness], not [Main]. Reading them from the wrong section
     // is silent: every default here equals the value the ini documents, so the
     // keys appear to work and simply ignore anything you set them to.
@@ -593,13 +652,13 @@ static void loadConfig() {
     logf("config: DefaultFps=%d ToggleKey=%s (vk 0x%02X) RequireFocus=%d Beep=%d "
          "SyncInterval=%u StatusInterval=%d Fixes=%d FixToggleKey=%s FixMenus=%d "
          "FixHud=%d FixEffects=%d ExtraGates=%s Probes=%s WatchBytes=%s GateTrace=%d "
-         "HalfRateTasks=%s ProxyDll=%s",
+         "HalfRateTasks=%s ProxyDll=%s DrawDistance=%d DrawDistanceKey=%s",
          g_cfg.defaultFps, g_cfg.toggleName, g_cfg.toggleVk, (int)g_cfg.requireFocus,
          (int)g_cfg.beep, g_cfg.syncInterval, g_cfg.statusInterval,
          (int)g_cfg.fixes, g_cfg.fixToggleName, (int)g_cfg.fixMenus, (int)g_cfg.fixHud,
          (int)g_cfg.fixEffects, g_cfg.extraGates, g_cfg.probes, g_cfg.watchBytes,
          g_cfg.gateTrace, g_cfg.halfRateTasks,
-         g_cfg.proxyDll[0] ? g_cfg.proxyDll : "(system)");
+         g_cfg.proxyDll[0] ? g_cfg.proxyDll : "(system)", g_cfg.drawDistance, g_cfg.drawKeyName);
     // The line above predates the patch families and names none of them, so a
     // log could not say which fixes were even enabled -- and the ini in the game
     // folder is deliberately left alone on deploy, so it drifts from the one in
@@ -928,46 +987,646 @@ static void initTiming() {
          g_timePeriodSet ? "ok" : "failed");
 }
 
-// Sleep until the QPC timestamp `target`, spinning only for the last ~0.5 ms.
-static void waitUntil(LONGLONG target) {
-    const LONGLONG reserve = g_qpcFreq / 2000;  // 0.5 ms
-    LONGLONG remain = target - qpc();
-    if (remain > reserve) {
-        LONGLONG sleepTicks = remain - reserve;
-        if (g_timer) {
-            LARGE_INTEGER due;
-            due.QuadPart = -(sleepTicks * 10000000LL / g_qpcFreq);  // 100 ns, relative
-            if (SetWaitableTimerEx(g_timer, &due, 0, nullptr, nullptr, nullptr, 0)) {
-                WaitForSingleObject(g_timer, 100);
-            }
-        } else {
-            Sleep((DWORD)(sleepTicks * 1000 / g_qpcFreq));
+// How early the timer is asked to wake before a target, so that the spin
+// after it absorbs the timer's lateness. The rule is ReLimiter's (MIT,
+// github.com/RankFTW/ReLimiter, src/wake_guard.cpp): the 99th percentile of
+// the newest wakes' measured lateness plus 150 us, at most 2 ms. Its floor is
+// 0.8 ms; this one is 0.5 ms, the fixed margin before 2026-11-26, so a timer
+// that wakes on time spins no longer than it did. Kept by the frame thread
+// alone; the watcher reads g_wakeMarginTicks.
+static const int kWakeSamples = 128;
+struct WakeStats {
+    LONGLONG late[kWakeSamples];  // wake minus the wake asked for, QPC ticks
+    int n;                        // samples held, up to kWakeSamples
+    int head;                     // the slot the next sample goes in
+    int sinceUpdate;              // samples since the margin was computed
+    LONGLONG margin;              // QPC ticks; 0 until the first sample
+};
+static WakeStats g_wake = {};
+static volatile LONGLONG g_wakeMarginTicks = 0;
+
+static LONGLONG wakeMarginFor(const WakeStats& w, LONGLONG freq) {
+    const LONGLONG lo = freq / 2000;  // 0.5 ms
+    const LONGLONG hi = freq / 500;   // 2 ms
+    if (w.n < 4) {
+        return lo;
+    }
+    LONGLONG s[kWakeSamples];
+    memcpy(s, w.late, sizeof(s[0]) * (size_t)w.n);
+    const int k = (99 * w.n + 99) / 100 - 1;  // the 99th percentile's rank
+    std::nth_element(s, s + k, s + w.n);
+    const LONGLONG m = s[k] + freq * 150 / 1000000;
+    return m < lo ? lo : m > hi ? hi : m;
+}
+
+static void wakeRecord(WakeStats& w, LONGLONG late, LONGLONG freq) {
+    w.late[w.head] = late;
+    w.head = (w.head + 1) % kWakeSamples;
+    if (w.n < kWakeSamples) {
+        w.n++;
+    }
+    if (++w.sinceUpdate >= 8 || w.n == 4) {
+        w.sinceUpdate = 0;
+        w.margin = wakeMarginFor(w, freq);
+    }
+}
+
+// One timed sleep of `ticks` (more than 0); true when it slept.
+static bool timedSleep(LONGLONG ticks) {
+    if (g_timer) {
+        LARGE_INTEGER due;
+        due.QuadPart = -(ticks * 10000000LL / g_qpcFreq);  // 100 ns, relative
+        return SetWaitableTimerEx(g_timer, &due, 0, nullptr, nullptr, nullptr, 0) &&
+               WaitForSingleObject(g_timer, 100) == WAIT_OBJECT_0;
+    }
+    Sleep((DWORD)(ticks * 1000 / g_qpcFreq));
+    return true;
+}
+
+// Sleep until the QPC timestamp `target`: the timer wakes a margin early and
+// a spin covers the rest. Each timed wake's lateness feeds the margin, and
+// this one's is returned (QPC ticks; -1 when no timed sleep ended the wait).
+static LONGLONG waitUntil(LONGLONG target) {
+    const LONGLONG margin = g_wake.margin ? g_wake.margin : g_qpcFreq / 2000;
+    const LONGLONG now = qpc();
+    LONGLONG late = -1;
+    if (target - now > margin) {
+        const LONGLONG wake = target - margin;
+        if (timedSleep(wake - now)) {
+            late = qpc() - wake;
+            wakeRecord(g_wake, late, g_qpcFreq);
+            g_wakeMarginTicks = g_wake.margin;
         }
     }
     while (qpc() < target) {
         YieldProcessor();
     }
+    return late;
 }
 
-// Fixed step grid anchored at an epoch, so rounding never accumulates. The
-// grid re-anchors after a stall longer than one frame (loading screens,
-// alt-tab) instead of trying to catch up. The rate follows the engine config
-// the patch asked for: 60 Hz normally, 120 in the experimental mode.
-static LONGLONG g_gridEpoch = 0;
-static LONGLONG g_gridIndex = 0;
-static volatile LONG g_targetHz = 60;
+// The frame thread's priority (FixWakePriority). A wait's spin covers the
+// margin, but a timer that fires later than that delays the frame, and at
+// normal priority that happened more often. On the development PC
+// (2026-11-27, at 120 without ReLimiter, 90 s of each, alternated) 0.23% of
+// the waits ended more than 0.5 ms past their slot, against 0.07% with the
+// frame thread registered with MMCSS (Windows' multimedia class scheduler) as
+// "Games", and 0.05% with the engine's two worker loops spinning as shipped
+// (FixWorkerSpin=0). ReLimiter registers the thread that presents the same
+// way, and with it the rate was 0.07 to 0.09% whatever else was set. So
+// after a second of pacing the patch registers the frame thread itself,
+// unless it already runs above normal priority: another tool's registration,
+// such as ReLimiter's, which comes with its first Present. The registration
+// holds for the session, F9's 30 included, as ReLimiter's does. The scene
+// control's `mmcss on|off` registers or reverts the patch's own, live.
+static volatile LONG g_mmcssAsk = -1;      // the scene control's: -1 as configured, 0 or 1
+static volatile LONG g_mmcssOurs = 0;      // the patch's registration is in force
+static volatile LONG g_framePriority = 0;  // the frame thread's, as last seen
 
-static void paceFrame() {
-    LONGLONG hz = g_targetHz > 0 ? g_targetHz : 60;
-    const LONGLONG step = g_qpcFreq / hz;
-    LONGLONG now = qpc();
-    LONGLONG prevTarget = g_gridEpoch + (g_gridIndex * g_qpcFreq) / hz;
-    if (g_gridEpoch == 0 || now - prevTarget > step) {
-        g_gridEpoch = now;
-        g_gridIndex = 0;
+static HANDLE mmcssGames() {
+    typedef HANDLE(WINAPI * AvSetFn)(LPCWSTR, LPDWORD);
+    static const HMODULE avrt = LoadLibraryA("avrt.dll");
+    const AvSetFn set =
+        avrt ? (AvSetFn)GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW") : nullptr;
+    DWORD index = 0;
+    return set ? set(L"Games", &index) : nullptr;
+}
+
+static void mmcssRevert(HANDLE task) {
+    typedef BOOL(WINAPI * AvRevertFn)(HANDLE);
+    static const HMODULE avrt = LoadLibraryA("avrt.dll");
+    const AvRevertFn revert =
+        avrt ? (AvRevertFn)GetProcAddress(avrt, "AvRevertMmThreadCharacteristics") : nullptr;
+    if (revert) {
+        revert(task);
     }
-    g_gridIndex++;
-    waitUntil(g_gridEpoch + (g_gridIndex * g_qpcFreq) / hz);
+}
+
+// On the frame thread, from paceFrame.
+static void frameThreadPriority() {
+    static int paced = 0;          // frames paced before the decision; -1 after it
+    static HANDLE task = nullptr;  // the patch's registration
+    static LONG applied = -1;      // the scene control's request last applied
+    const LONG ask = g_mmcssAsk;
+    if (ask >= 0 && ask != applied) {
+        applied = ask;
+        paced = -1;  // the scene control decides from now on
+        if (ask && !task) {
+            task = mmcssGames();
+        } else if (!ask && task) {
+            mmcssRevert(task);
+            task = nullptr;
+        }
+        InterlockedExchange(&g_mmcssOurs, task ? 1 : 0);
+        InterlockedExchange(&g_framePriority, GetThreadPriority(GetCurrentThread()));
+        logf("scene: the frame thread's MMCSS registration %s (priority %ld)",
+             task ? "in" : "out", (long)g_framePriority);
+        return;
+    }
+    if (paced < 0 || ++paced < 120) {
+        return;
+    }
+    paced = -1;
+    const int before = GetThreadPriority(GetCurrentThread());
+    InterlockedExchange(&g_framePriority, before);
+    if (!g_cfg.fixWakePriority) {
+        logf("frame thread: priority %d, left as it is (FixWakePriority=0)", before);
+        return;
+    }
+    if (before > THREAD_PRIORITY_HIGHEST) {
+        logf("frame thread: already at priority %d (another tool's MMCSS registration, such "
+             "as ReLimiter's); left as it is", before);
+        return;
+    }
+    task = mmcssGames();
+    InterlockedExchange(&g_mmcssOurs, task ? 1 : 0);
+    InterlockedExchange(&g_framePriority, GetThreadPriority(GetCurrentThread()));
+    if (task) {
+        logf("frame thread: registered with MMCSS as Games (priority %d -> %ld)", before,
+             (long)g_framePriority);
+    } else {
+        logf("frame thread: MMCSS registration failed (error %lu); normal priority",
+             (unsigned long)GetLastError());
+    }
+}
+
+// The frame grid: frame n is released at epoch + n / hz, computed from the
+// epoch each time, so rounding never accumulates. The rate follows the
+// engine config the patch asked for, 60 or 120 Hz. The rules for a frame
+// that misses its slot are ReLimiter's (MIT, docs/FRAME_PACING.md there): a
+// late frame is never held, and the slots after it are not squeezed to make
+// up the time.
+//  - Late by up to the tolerance, max(1/4 period, 0.5 ms): released at once
+//    and the grid stays, so small overruns cost no game time (the game
+//    advances one step per frame, so game speed is frames per second).
+//  - Later (a slow frame, a load, alt-tab): the grid restarts from now, also
+//    released at once. Until 2026-11-26 it restarted a period ahead, so each
+//    late frame cost a period more: a PC needing 9 ms a frame ran at 58 fps
+//    at 120, the game at half speed, where it now runs at 111.
+//  - A slot more than two periods ahead means the grid is stale (the rate
+//    changed under it): it restarts as well, so no wait is ever longer than
+//    two periods (one past, a spin to a target far ahead froze the game).
+// paceNext is the rule alone, on given times, for OkamiPacingSelfTest.
+struct PaceGrid {
+    LONGLONG epoch;  // QPC of the grid's start; 0 = start a new one
+    LONGLONG index;  // frames released since the start
+};
+enum PaceVerdict { PACE_START, PACE_WAIT, PACE_KEPT, PACE_RESTART, PACE_STALE };
+
+// When to release the next frame (QPC), or 0 for at once.
+static LONGLONG paceNext(PaceGrid& g, LONGLONG now, LONGLONG hz, LONGLONG freq, PaceVerdict* why) {
+    const LONGLONG step = freq / hz;
+    const LONGLONG tol = step / 4 > freq / 2000 ? step / 4 : freq / 2000;
+    if (g.epoch) {
+        g.index++;
+        const LONGLONG ahead = g.epoch + (g.index * freq) / hz - now;
+        if (ahead >= 0 && ahead <= 2 * step) {
+            *why = PACE_WAIT;
+            return now + ahead;
+        }
+        if (ahead < 0 && -ahead <= tol) {
+            *why = PACE_KEPT;
+            return 0;
+        }
+        *why = ahead < 0 ? PACE_RESTART : PACE_STALE;
+    } else {
+        *why = PACE_START;
+    }
+    g.epoch = now;
+    g.index = 0;
+    return 0;
+}
+
+// The rule before 2026-11-26, for OkamiPacingSelfTest's old-rule run only.
+static LONGLONG paceNextOld(PaceGrid& g, LONGLONG now, LONGLONG hz, LONGLONG freq,
+                            PaceVerdict* why) {
+    const LONGLONG step = freq / hz;
+    const LONGLONG prevTarget = g.epoch + (g.index * freq) / hz;
+    *why = PACE_WAIT;
+    if (g.epoch == 0 || now - prevTarget > step) {
+        *why = g.epoch ? PACE_RESTART : PACE_START;
+        g.epoch = now;
+        g.index = 0;
+    }
+    g.index++;
+    return g.epoch + (g.index * freq) / hz;
+}
+
+static PaceGrid g_pace = {};
+static volatile LONG g_targetHz = 60;
+static volatile LONG g_paceReset = 0;     // the watcher asks for a new grid
+static volatile LONG g_paceKept = 0;      // frames late within the tolerance
+static volatile LONG g_paceRestarts = 0;  // restarts after a late frame
+static volatile LONG g_paceStale = 0;     // restarts for a slot too far ahead
+static volatile LONG g_paceBefore = 0;    // wait before Present (applyEngineCap: the engine's loose)
+
+// From the watcher: the frame thread starts a new grid at its next frame.
+static void paceReset() {
+    InterlockedExchange(&g_paceReset, 1);
+}
+
+// A frame, measured in the Present shim: the game's part (from the later of
+// the last Present's return and the pacer's last wake, to the game's call of
+// Present: its tick and draw calls, CPU time unless something else waits in
+// there), Present's (which blocks while the GPU is behind), and the gap from
+// one Present call to the next: the cadence the display gets. The engine's
+// own limiter spins right before Present while it paces (see "The engine's
+// own frame limiter"), inside the game's part; with it loose and the patch
+// pacing at Present, the game's part is the work. ReLimiter (enforcement at
+// SimulationStart) waits inside the game's part too. Against the period, the
+// game's part is the CPU headroom, what a heavier setting (DrawDistance)
+// costs; the gaps say how even the frames are.
+// The frame thread adds each frame in 0.1 ms buckets; the watcher takes the
+// lot (workTake) for its `frame work:` line.
+// The pacer's own wait is measured too: how late its timer woke past the
+// wake it asked for (the margin's spin hides up to the margin), and the waits
+// that ended more than 0.5 ms past their slot, each a present that went out
+// late and the next gap short.
+struct WorkStats {
+    uint32_t histGame[400];      // the game's part, 0.0 .. 39.9 ms
+    uint32_t histGap[400];       // the gap from one Present call to the next
+    uint32_t overGame, overGap;  // 40 ms or more
+    uint32_t n;
+    double sumGameMs, maxGameMs, sumPresentMs, maxPresentMs, maxGapMs;
+    uint32_t histLate[400];  // a timed wake's lateness, 0.00 .. 3.99 ms
+    uint32_t overLate;       // 4 ms or more
+    uint32_t nLate;          // timed wakes
+    uint32_t pastSlot;       // waits that ended more than 0.5 ms past their slot
+    double maxLateMs, maxPastMs;
+};
+static SRWLOCK g_workLock = SRWLOCK_INIT;
+static WorkStats g_work = {};
+static WorkStats g_workScene = {};      // the scene control's `work` window
+static bool g_workSceneOn = false;      // under g_workLock
+// the frame thread's own, for the measure
+static LONGLONG g_lastWake = 0;           // when the pacer's last wait ended
+static LONGLONG g_prevPresentCall = 0;    // when the last Present was called (0: start over)
+static LONGLONG g_prevPresentReturn = 0;  // and when it returned
+static LONGLONG g_frameLate = -1;  // the last wait's timed wake, its lateness (-1: none)
+static LONGLONG g_framePast = -1;  // how far past its slot the last wait ended (-1: no wait)
+
+static void workBucket(uint32_t* hist, uint32_t& over, double ms) {
+    const int b = (int)(ms * 10.0);
+    if (b >= 0 && b < 400) {
+        hist[b]++;
+    } else {
+        over++;
+    }
+}
+
+static void workAddTo(WorkStats& w, double gameMs, double presentMs, double gapMs,
+                      double lateMs, double pastMs) {
+    workBucket(w.histGame, w.overGame, gameMs);
+    workBucket(w.histGap, w.overGap, gapMs);
+    w.n++;
+    w.sumGameMs += gameMs;
+    w.sumPresentMs += presentMs;
+    if (gameMs > w.maxGameMs) {
+        w.maxGameMs = gameMs;
+    }
+    if (presentMs > w.maxPresentMs) {
+        w.maxPresentMs = presentMs;
+    }
+    if (gapMs > w.maxGapMs) {
+        w.maxGapMs = gapMs;
+    }
+    if (lateMs >= 0.0) {
+        const int b = (int)(lateMs * 100.0);
+        if (b < 400) {
+            w.histLate[b]++;
+        } else {
+            w.overLate++;
+        }
+        w.nLate++;
+        if (lateMs > w.maxLateMs) {
+            w.maxLateMs = lateMs;
+        }
+    }
+    if (pastMs > 0.5) {
+        w.pastSlot++;
+    }
+    if (pastMs > w.maxPastMs) {
+        w.maxPastMs = pastMs;
+    }
+}
+
+// A frame, with the pacer's last wait (taken here: on the frame thread, the
+// wait before Present is this frame's, the wait after it the last frame's).
+static void workAdd(LONGLONG gameTicks, LONGLONG presentTicks, LONGLONG gapTicks) {
+    const double f = 1000.0 / (double)g_qpcFreq;
+    const double gameMs = (double)gameTicks * f;
+    const double presentMs = (double)presentTicks * f;
+    const double gapMs = (double)gapTicks * f;
+    const double lateMs = g_frameLate >= 0 ? (double)g_frameLate * f : -1.0;
+    const double pastMs = g_framePast >= 0 ? (double)g_framePast * f : -1.0;
+    g_frameLate = g_framePast = -1;
+    AcquireSRWLockExclusive(&g_workLock);
+    workAddTo(g_work, gameMs, presentMs, gapMs, lateMs, pastMs);
+    if (g_workSceneOn) {
+        workAddTo(g_workScene, gameMs, presentMs, gapMs, lateMs, pastMs);
+    }
+    ReleaseSRWLockExclusive(&g_workLock);
+}
+
+static void workTake(WorkStats* out) {
+    AcquireSRWLockExclusive(&g_workLock);
+    *out = g_work;
+    memset(&g_work, 0, sizeof(g_work));
+    ReleaseSRWLockExclusive(&g_workLock);
+}
+
+// The scene control's own window, beside the minute's: begin, then end.
+static void workSceneBegin() {
+    AcquireSRWLockExclusive(&g_workLock);
+    memset(&g_workScene, 0, sizeof(g_workScene));
+    g_workSceneOn = true;
+    ReleaseSRWLockExclusive(&g_workLock);
+}
+
+static void workSceneEnd(WorkStats* out) {
+    AcquireSRWLockExclusive(&g_workLock);
+    *out = g_workScene;
+    g_workSceneOn = false;
+    ReleaseSRWLockExclusive(&g_workLock);
+}
+
+// The q-th quantile (0..1) of n values in 0.1 ms buckets, in ms (a bucket's
+// upper edge).
+static double workQuantile(const uint32_t* hist, uint32_t n, double q) {
+    const uint32_t want = (uint32_t)(q * (double)n + 0.5);
+    uint32_t seen = 0;
+    for (int b = 0; b < 400; b++) {
+        seen += hist[b];
+        if (seen >= want && seen) {
+            return (b + 1) / 10.0;
+        }
+    }
+    return 40.0;
+}
+
+// The frames whose game part alone filled the slot (whole buckets at or
+// above it): those that could not have presented on time.
+static uint32_t workOverSlot(const WorkStats& w, double slotMs) {
+    uint32_t over = w.overGame;
+    for (int b = 0; b < 400; b++) {
+        if (b / 10.0 >= slotMs) {
+            over += w.histGame[b];
+        }
+    }
+    return over;
+}
+
+// The share of Present-to-Present gaps more than 0.5 ms off the period.
+static double workGapOff(const WorkStats& w, double slotMs) {
+    if (!w.n) {
+        return 0.0;
+    }
+    uint32_t off = w.overGap;
+    for (int b = 0; b < 400; b++) {
+        const double mid = (b + 0.5) / 10.0;
+        if (mid < slotMs - 0.5 || mid > slotMs + 0.5) {
+            off += w.histGap[b];
+        }
+    }
+    return 100.0 * (double)off / (double)w.n;
+}
+
+// The q-th quantile of the timed wakes' lateness (0.01 ms buckets), in ms.
+static double workLateQuantile(const WorkStats& w, double q) {
+    const uint32_t want = (uint32_t)(q * (double)w.nLate + 0.5);
+    uint32_t seen = 0;
+    for (int b = 0; b < 400; b++) {
+        seen += w.histLate[b];
+        if (seen >= want && seen) {
+            return (b + 1) / 100.0;
+        }
+    }
+    return 4.0;
+}
+
+// "game avg .. ms (p50, p95, p99, max), Present avg .. (max ..); F over the
+// slot; presents every p1/p50/p99 ms (max ..), O% more than 0.5 ms off;
+// timer late p50/p99/p99.9 .. ms (max ..) over N waits, P ended more than
+// 0.5 ms past their slot (max ..)"
+static void workDescribe(const WorkStats& w, double slotMs, char* out, size_t n) {
+    if (!w.n) {
+        snprintf(out, n, "no frames measured");
+        return;
+    }
+    const double game = w.sumGameMs / (double)w.n;
+    const double present = w.sumPresentMs / (double)w.n;
+    char wake[200] = "; no timed waits";
+    if (w.nLate) {
+        snprintf(wake, sizeof(wake),
+                 "; timer late p50/p99/p99.9 %.2f/%.2f/%.2f ms (max %.2f) over %lu waits, %lu "
+                 "ended more than 0.5 ms past their slot (max %.1f)",
+                 workLateQuantile(w, 0.50), workLateQuantile(w, 0.99), workLateQuantile(w, 0.999),
+                 w.maxLateMs, (unsigned long)w.nLate, (unsigned long)w.pastSlot, w.maxPastMs);
+    }
+    snprintf(out, n,
+             "game avg %.2f ms (p50 %.1f, p95 %.1f, p99 %.1f, max %.1f), Present avg %.2f "
+             "(max %.1f); %lu over the %.2f ms slot; presents every %.1f/%.1f/%.1f ms "
+             "(p1/p50/p99, max %.1f), %.1f%% more than 0.5 ms off%s",
+             game, workQuantile(w.histGame, w.n, 0.50), workQuantile(w.histGame, w.n, 0.95),
+             workQuantile(w.histGame, w.n, 0.99), w.maxGameMs, present, w.maxPresentMs,
+             (unsigned long)workOverSlot(w, slotMs), slotMs, workQuantile(w.histGap, w.n, 0.01),
+             workQuantile(w.histGap, w.n, 0.50), workQuantile(w.histGap, w.n, 0.99), w.maxGapMs,
+             workGapOff(w, slotMs), wake);
+}
+
+// Fast loading (the scene control's `fastload on`, see "Loading screens"):
+// while an area change's loading screen, or the boot's, is open and its loader
+// has not said it is done (main+B6B2AC bit 15 or main+B6B2B0 bit 4, and
+// main+B31980 set, main+B31981 clear), the pacer does not wait and the
+// engine's limiter is lifted, so the loader's
+// once-a-frame steps run as fast as frames can be made. Only one frame per
+// slot is shown (the others skip Present, so no vsync or frame limiter down
+// the chain holds them back), and the screen's own update keeps the rate's
+// pace (loadingUpdateHook), so the screen looks as it always does.
+static volatile LONG g_fastLoad = 0;     // asked for
+static volatile LONG g_fastLoadNow = 0;  // a loading screen is up and nothing waits
+static const volatile uint8_t* g_loadOpen = nullptr;  // main+B31980, set at the install
+static const volatile uint8_t* g_loadDone = nullptr;  // main+B31981
+static const volatile LONG* g_areaChange = nullptr;   // main+B6B2AC, bit 15
+static const volatile LONG* g_loadGame = nullptr;     // main+B217C4, bit 18
+static const volatile LONG* g_loadKind = nullptr;     // main+B6B2B0, bit 4: the boot's
+static volatile LONG g_fastLoadFrames = 0;            // frames run fast, all screens
+static volatile LONG g_fastLoadSkipped = 0;           // of those, not shown
+static LONGLONG g_fastLoadShown = 0;  // qpc of the last one shown, 0 = none yet
+
+static bool fastLoadRate();  // 60 or 120 with the shim in (after g_fps60)
+
+static bool fastLoadFrame() {
+    // at 60 and 120 only, with the shim in: 30 is the game as shipped; and
+    // never with the loading screen's game on (main+B217C4 bit 18: a button
+    // draws flowers, every 60 presses give a reward, up to five, and the
+    // screen stays up 480 of U's ticks): it reads the button once an update
+    // and counts its time in frames
+    const bool up = g_fastLoad && fastLoadRate() && g_loadOpen && *g_loadOpen && !*g_loadDone &&
+                    ((*g_areaChange & (1L << 15)) || (*g_loadKind & (1L << 4))) &&
+                    !(*g_loadGame & (1L << 18));
+    if (up != (g_fastLoadNow != 0)) {
+        InterlockedExchange(&g_fastLoadNow, up ? 1 : 0);
+    }
+    return up;
+}
+
+// Once a slot: true for the first call, then for the first call a slot or
+// more after the last one let through. `at` keeps the slots' cadence (it
+// steps by a slot) unless a call comes two slots late, which starts it over.
+static bool slotDue(LONGLONG& at, LONGLONG now, LONGLONG slot) {
+    if (at && now - at < slot) {
+        return false;
+    }
+    at = at && now - at < 2 * slot ? at + slot : now;
+    return true;
+}
+
+static LONGLONG fastLoadSlot() {
+    return g_qpcFreq / (g_targetHz > 0 ? g_targetHz : 60);
+}
+
+// From the Present shim: true = a fast frame before the next slot, which is
+// not shown. The first fast frame is.
+static bool fastLoadSkip() {
+    if (!fastLoadFrame()) {
+        g_fastLoadShown = 0;
+        return false;
+    }
+    if (!slotDue(g_fastLoadShown, qpc(), fastLoadSlot())) {
+        InterlockedIncrement(&g_fastLoadSkipped);
+        InterlockedIncrement(&g_fastLoadFrames);
+        return true;
+    }
+    return false;
+}
+
+// The grid's wait, on the frame thread, from the Present shim: before the
+// game's Present while the engine's limiter is loose (the patch alone paces,
+// so it presents at the slot), after it otherwise (as up to 1.0.4).
+static void paceFrame() {
+    if (InterlockedExchange(&g_paceReset, 0)) {
+        g_pace.epoch = 0;
+        g_lastWake = 0;
+        g_prevPresentCall = 0;  // a new grid: the frame across it is not measured
+    }
+    if (fastLoadFrame()) {
+        g_pace.epoch = 0;  // the grid starts over once the screen is gone
+        g_frameLate = g_framePast = -1;
+        g_lastWake = qpc();
+        InterlockedIncrement(&g_fastLoadFrames);
+        return;
+    }
+    frameThreadPriority();
+    const LONGLONG hz = g_targetHz > 0 ? g_targetHz : 60;
+    PaceVerdict why;
+    const LONGLONG target = paceNext(g_pace, qpc(), hz, g_qpcFreq, &why);
+    if (why == PACE_KEPT) {
+        InterlockedIncrement(&g_paceKept);
+    } else if (why == PACE_RESTART) {
+        InterlockedIncrement(&g_paceRestarts);
+    } else if (why == PACE_STALE) {
+        InterlockedIncrement(&g_paceStale);
+    }
+    g_frameLate = target ? waitUntil(target) : -1;
+    g_lastWake = qpc();
+    g_framePast = target ? g_lastWake - target : -1;
+}
+
+// Offline self-test, driven by tools/verify_pacing.py: the frame grid on
+// simulated frames (each case a work time per frame; the waits are added to
+// the simulated clock, not slept) and the wake margin on given lateness
+// samples. With oldRule, the rules before 2026-11-26 instead (a restart a
+// period ahead, no stale check, a fixed 0.5 ms margin), for --break old.
+// Writes <outDir>\pacing.txt: a `case` line per grid case, a `margin` line
+// (in us) per margin case.
+extern "C" __declspec(dllexport) int OkamiPacingSelfTest(const char* outDir, int oldRule) {
+    char path[MAX_PATH];
+    snprintf(path, sizeof(path), "%s\\pacing.txt", outDir);
+    FILE* f = fopen(path, "w");
+    if (!f) {
+        return 1;
+    }
+    struct Case {
+        const char* name;
+        LONGLONG freq, hz;
+        int kind;     // 0 steady a ms, 1 uniform a..b ms, 2 steady a with one b ms
+                      // stall, 3 steady a with the rate halved midway, no reset
+        double a, b;
+    };
+    static const Case cases[] = {
+        {"steady6", 10000000, 120, 0, 6, 0},       {"steady9", 10000000, 120, 0, 9, 0},
+        {"steady11", 10000000, 120, 0, 11, 0},     {"uniform5_9", 10000000, 120, 1, 5, 9},
+        {"uniform6_10", 10000000, 120, 1, 6, 10},  {"stall", 10000000, 120, 2, 6, 200},
+        {"steady6_at60", 10000000, 60, 0, 6, 0},   {"oddfreq_uniform5_9", 3579545, 120, 1, 5, 9},
+        {"stale", 10000000, 120, 3, 6, 0},
+    };
+    const int frames = 20000;
+    for (const Case& c : cases) {
+        PaceGrid g = {};
+        uint32_t rng = 0x9E3779B9u;
+        LONGLONG hz = c.hz, t = 1000000000LL, start = t, lastPresent = 0, maxWait = 0, maxGap = 0;
+        int restarts = 0, kept = 0, stale = 0, shortGaps = 0, longGaps = 0;
+        for (int i = 0; i < frames; i++) {
+            double ms = c.a;
+            if (c.kind == 1) {
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                ms = c.a + (c.b - c.a) * (double)rng / 4294967296.0;
+            } else if (c.kind == 2 && i == 1000) {
+                ms = c.b;
+            } else if (c.kind == 3 && i == frames / 4) {
+                hz = c.hz / 2;
+            }
+            t += (LONGLONG)(ms * (double)c.freq / 1000.0);  // the frame's work, then its Present
+            const LONGLONG step = c.freq / hz;
+            const LONGLONG tol = step / 4 > c.freq / 2000 ? step / 4 : c.freq / 2000;
+            if (lastPresent) {
+                const LONGLONG gap = t - lastPresent;
+                maxGap = gap > maxGap ? gap : maxGap;
+                shortGaps += gap < step - tol;
+                longGaps += gap > step + tol;
+            }
+            lastPresent = t;
+            PaceVerdict why;
+            const LONGLONG target = oldRule ? paceNextOld(g, t, hz, c.freq, &why)
+                                            : paceNext(g, t, hz, c.freq, &why);
+            restarts += why == PACE_RESTART;
+            kept += why == PACE_KEPT;
+            stale += why == PACE_STALE;
+            if (target > t) {
+                maxWait = target - t > maxWait ? target - t : maxWait;
+                t = target;
+            }
+        }
+        fprintf(f,
+                "case %s fps=%.3f restarts=%d kept=%d stale=%d maxwait_us=%lld short=%d long=%d "
+                "maxgap_us=%lld\n",
+                c.name, (double)frames * (double)c.freq / (double)(t - start), restarts, kept,
+                stale, (long long)(maxWait * 1000000 / c.freq), shortGaps, longGaps,
+                (long long)(maxGap * 1000000 / c.freq));
+    }
+    struct MarginCase {
+        const char* name;
+        int n1, us1, n2, us2;  // n1 samples us1 late, then n2 samples us2 late
+    };
+    static const MarginCase margins[] = {
+        {"few", 3, 1000, 0, 0},       {"ontime", 128, 50, 0, 0},  {"late", 126, 200, 2, 900},
+        {"tail", 127, 100, 1, 1500},  {"wild", 128, 5000, 0, 0},  {"window", 100, 3000, 128, 100},
+    };
+    for (const MarginCase& m : margins) {
+        const LONGLONG freq = 10000000;
+        WakeStats w = {};
+        for (int i = 0; i < m.n1; i++) {
+            wakeRecord(w, (LONGLONG)m.us1 * freq / 1000000, freq);
+        }
+        for (int i = 0; i < m.n2; i++) {
+            wakeRecord(w, (LONGLONG)m.us2 * freq / 1000000, freq);
+        }
+        const LONGLONG margin = oldRule ? freq / 2000 : wakeMarginFor(w, freq);
+        fprintf(f, "margin %s %lld\n", m.name, (long long)(margin * 1000000 / freq));
+    }
+    return fclose(f) == 0 ? 0 : 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -1009,6 +1668,49 @@ static const char* moduleNameOf(const void* addr, char* buf, size_t n) {
     return buf;
 }
 
+// A layer can also put its own copy of a class vtable on a swap chain:
+// ReLimiter 4.1 (its vtable_copy_at_present, on by default) copies the native
+// object's class vtable as it stands, every slot, puts its thunks in Present
+// (8) and Present1 (22), and its thunk then calls the Present the copy was
+// made from. When that class vtable was one we had patched, the call comes
+// back to the shim with the object's vptr on the copy, which no hook names;
+// failing it (as up to 26f67d46) meant no frame ever reached the screen, a
+// white window at 60 and 120 (2026-11-28). The copy keeps the class's other
+// methods, so its class is the hooked vtable that holds the same
+// IDXGISwapChain methods (slots 0 to 17 less Present), and the next Present
+// down the chain is that hook's original. Found once per copy, then cached.
+struct PresentAlias {
+    void** vt;       // the copy
+    PresentFn orig;  // the original of the hooked vtable it copies
+};
+static PresentAlias g_aliases[8];
+static volatile LONG g_aliasCount = 0;
+static SRWLOCK g_aliasLock = SRWLOCK_INIT;
+static const int kSwapChainMethods = 18;  // IUnknown 0-2, IDXGIObject 3-6, 7, IDXGISwapChain 8-17
+static const int kAliasMinShared = 12;    // of the 17 compared: other hooks may own a few slots
+// the self-test's break modes (tools/verify_present_chain.py): 1 = the exact
+// lookup only (up to 26f67d46), 2 = a new vtable hooked at first sight
+static volatile LONG g_presentChainBreak = 0;
+
+// The hooked vtable that `vt` is a copy of (index into g_hooks), or -1.
+static int presentClassOf(void** vt) {
+    int best = -1, bestShared = 0;
+    for (int i = 0; i < g_hookCount; i++) {
+        void** hv = g_hooks[i].slot - 8;
+        int shared = 0;
+        for (int s = 0; s < kSwapChainMethods; s++) {
+            if (s != 8 && vt[s] == hv[s]) {
+                shared++;
+            }
+        }
+        if (shared > bestShared) {
+            best = i;
+            bestShared = shared;
+        }
+    }
+    return bestShared >= kAliasMinShared ? best : -1;
+}
+
 static PresentFn origPresentFor(IDXGISwapChain* sc) {
     void** vt = *(void***)sc;
     for (int i = 0; i < g_hookCount; i++) {
@@ -1016,7 +1718,66 @@ static PresentFn origPresentFor(IDXGISwapChain* sc) {
             return g_hooks[i].orig;
         }
     }
-    return nullptr;
+    if (g_presentChainBreak == 1) {
+        return nullptr;
+    }
+    const LONG n = g_aliasCount;
+    for (LONG i = 0; i < n; i++) {
+        if (g_aliases[i].vt == vt) {
+            return g_aliases[i].orig;
+        }
+    }
+    // a vtable seen for the first time: a copy of one we hooked?
+    AcquireSRWLockExclusive(&g_aliasLock);
+    PresentFn orig = nullptr;
+    for (LONG i = 0; i < g_aliasCount; i++) {
+        if (g_aliases[i].vt == vt) {
+            orig = g_aliases[i].orig;
+        }
+    }
+    const int cls = orig ? -1 : presentClassOf(vt);
+    if (cls >= 0) {
+        orig = g_hooks[cls].orig;
+        const LONG k = g_aliasCount;
+        if (k < (LONG)(sizeof(g_aliases) / sizeof(g_aliases[0]))) {
+            g_aliases[k].vt = vt;
+            g_aliases[k].orig = orig;
+            InterlockedExchange(&g_aliasCount, k + 1);  // publish after the entry
+            char a[96], b[96], c[96];
+            logf("present: swap chain vtable %s is another layer's copy of the hooked vtable "
+                 "%s (ReLimiter makes such copies); its Present goes on to %s",
+                 moduleNameOf(vt, a, sizeof(a)), moduleNameOf(g_hooks[cls].slot - 8, b, sizeof(b)),
+                 moduleNameOf((void*)orig, c, sizeof(c)));
+        }
+    }
+    ReleaseSRWLockExclusive(&g_aliasLock);
+    return orig;
+}
+
+// The game hands its own swap chain slot (flower_kernel+11C290) to
+// CreateSwapChain, so while the layers above set up (ReShade's add-ons:
+// about 0.17 s with ReLimiter), the slot holds the native swap chain that
+// ReShade's proxy then replaces. Hooking that object patches DXGI's own
+// class vtable, which ReLimiter's copy then carries (above). A vtable not
+// hooked before is therefore hooked only once the slot has held the same
+// object for kSwapChainSettleMs; one hooked before is re-armed at once.
+static const ULONGLONG kSwapChainSettleMs = 500;
+struct SwapChainSettle {
+    const void* obj;  // the object last seen in the slot
+    ULONGLONG since;  // when it was first seen there (GetTickCount64)
+};
+static SwapChainSettle g_settle = {nullptr, 0};
+
+static bool swapChainSettled(SwapChainSettle& st, const void* obj, ULONGLONG now) {
+    if (g_presentChainBreak == 2) {
+        return true;
+    }
+    if (obj != st.obj) {
+        st.obj = obj;
+        st.since = now;
+        return false;
+    }
+    return now - st.since >= kSwapChainSettleMs;
 }
 
 static void logSwapChainInfo(IDXGISwapChain* sc) {
@@ -1050,11 +1811,31 @@ static void logSwapChainInfo(IDXGISwapChain* sc) {
 // thread for a single game frame; only the outermost call may pace and count.
 static thread_local int t_presentDepth = 0;
 
+// The scene control's screenshot (shotOnPresent, defined with the scene
+// control): raised by the watcher, taken by the frame thread in the shim.
+static volatile LONG g_shotPending = 0;
+static void shotOnPresent(IDXGISwapChain* sc);
+
+static const int kPresentDepthMax = 8;
+
 static HRESULT STDMETHODCALLTYPE presentShim(IDXGISwapChain* sc, UINT sync, UINT flags) {
     PresentFn orig = origPresentFor(sc);
-    if (t_presentDepth > 0) {
-        // nested layer: forward untouched, the outer call already handled it
-        return orig ? orig(sc, sync, flags) : DXGI_ERROR_INVALID_CALL;
+    if (t_presentDepth > 0 || !g_presentPatched) {
+        // a nested layer (the outer call already handled the frame), or a
+        // layer's copy that still names the shim while the hook is off (30
+        // fps): forward untouched
+        if (!orig || t_presentDepth >= kPresentDepthMax) {
+            static volatile LONG warned = 0;
+            if (!InterlockedExchange(&warned, 1)) {
+                logf("warn: present on %s vtable %p (depth %d) failed",
+                     orig ? "a looping" : "an unknown", (void*)*(void***)sc, t_presentDepth);
+            }
+            return DXGI_ERROR_INVALID_CALL;
+        }
+        t_presentDepth++;
+        HRESULT hr = orig(sc, sync, flags);
+        t_presentDepth--;
+        return hr;
     }
     if ((LONG)sync != g_lastGameSync) {
         g_lastGameSync = (LONG)sync;
@@ -1076,16 +1857,46 @@ static HRESULT STDMETHODCALLTYPE presentShim(IDXGISwapChain* sc, UINT sync, UINT
         }
         return DXGI_ERROR_INVALID_CALL;
     }
+    // a fast-loading frame between slots: the game's work is done, nothing is
+    // shown
+    if (fastLoadSkip()) {
+        g_lastWake = qpc();
+        return S_OK;
+    }
+    // the game's part of the frame (the `frame work` line): from the later of
+    // the last Present's return and the last wake (taken now, before this
+    // frame's own wait) to here
+    const LONGLONG gameDone = qpc();
+    const LONGLONG from = g_prevPresentReturn > g_lastWake ? g_prevPresentReturn : g_lastWake;
+    // a screenshot the scene control asked for: the frame is complete here
+    if (g_shotPending) {
+        shotOnPresent(sc);
+    }
+    // the frame grid: while the engine's limiter is loose the patch alone
+    // paces, and waits here so the frame goes out at its slot whatever the
+    // game's part took; otherwise after Present, as up to 1.0.4
+    const bool before = g_paceBefore != 0;
+    if (before) {
+        paceFrame();
+    }
     // present with the configured interval (0 = no vblank wait): the stock
     // synchronous present is what paces the game at 30 steps/s
+    const LONGLONG call = qpc();
     t_presentDepth++;
     HRESULT hr = orig(sc, g_cfg.syncInterval, flags);
     t_presentDepth--;
+    const LONGLONG ret = qpc();
     InterlockedIncrement(&g_presentCount);
+    if (g_prevPresentCall && from && gameDone >= from && call > g_prevPresentCall) {
+        workAdd(gameDone - from, ret - call, call - g_prevPresentCall);
+    }
+    g_prevPresentCall = call;
+    g_prevPresentReturn = ret;
     // the UI oscillators read a halved copy of the engine's frame counter
     updateSlowFrame();
-    // enforce the 60 Hz game-step clock on the frame thread
-    paceFrame();
+    if (!before) {
+        paceFrame();
+    }
     return hr;
 }
 
@@ -1109,6 +1920,7 @@ static void installPresentHook() {
     if (!slot) {
         return;  // swap chain not created yet; caller retries
     }
+    const void* obj = *g_eng.swapChainSlot;
     PresentFn cur = (PresentFn)*slot;
     if (!cur) {
         return;
@@ -1120,11 +1932,15 @@ static void installPresentHook() {
     // a vtable we patched before and later restored (30 fps mode): re-arm it
     for (int i = 0; i < g_hookCount; i++) {
         if (g_hooks[i].slot == slot) {
+            paceReset();  // the first frame back starts a new grid
             InterlockedExchangePointer(slot, (void*)&presentShim);
             InterlockedExchange(&g_presentPatched, 1);
-            g_gridEpoch = 0;
             return;
         }
+    }
+    // a vtable not hooked before: only once the slot has settled on it
+    if (!swapChainSettled(g_settle, obj, GetTickCount64())) {
+        return;
     }
     if (g_hookCount >= (int)(sizeof(g_hooks) / sizeof(g_hooks[0]))) {
         logf("warn: too many distinct swap chain vtables; not hooking %p", (void*)slot);
@@ -1139,9 +1955,9 @@ static void installPresentHook() {
     g_hooks[g_hookCount].slot = slot;
     g_hooks[g_hookCount].orig = cur;
     g_hookCount++;  // publish the entry before the slot starts routing here
+    paceReset();
     InterlockedExchangePointer(slot, (void*)&presentShim);
     InterlockedExchange(&g_presentPatched, 1);
-    g_gridEpoch = 0;
     char a[96], b[96];
     logf("present hooked: vtable %s orig %s", moduleNameOf(slot, a, sizeof(a)),
          moduleNameOf((void*)cur, b, sizeof(b)));
@@ -1172,6 +1988,119 @@ static void checkPresentHookAlive() {
         logf("swap chain vtable changed; re-hooking");
         installPresentHook();
     }
+}
+
+// Offline, for tools/verify_present_chain.py. A fake swap chain class (18
+// methods, never called but Present) and an object of it, the class's
+// Present hooked the way installPresentHook does it, then ReLimiter's copy
+// (every slot as it stands, its thunk in Present calling the copy-time
+// Present, which is the shim) put on the object. One line each:
+//   nested HR CALLS      the copy's Present inside an outer present (depth 1)
+//   unpatched HR CALLS   the same with the hook off (30 fps), no outer call
+//   partial FOUND        a copy with four more slots another hook owns
+//   overhooked FOUND     a copy with six more slots changed (another class)
+//   foreign FOUND        a vtable that shares no slot with the class
+//   settle MS OBJ READY  the settle rule over a timeline (two objects)
+// HR is the HRESULT in hex, CALLS how often the class's own Present ran,
+// FOUND 1 when the copy resolved to the class's Present. breakMode as
+// g_presentChainBreak (1: the exact lookup only, 2: no settling).
+static volatile LONG g_chainNativeCalls = 0;
+static PresentFn g_chainCopyTime = nullptr;  // the class's slot 8 when the copy was made
+
+static HRESULT STDMETHODCALLTYPE chainNativePresent(IDXGISwapChain*, UINT, UINT) {
+    InterlockedIncrement(&g_chainNativeCalls);
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE chainLayerThunk(IDXGISwapChain* sc, UINT sync, UINT flags) {
+    return g_chainCopyTime ? g_chainCopyTime(sc, sync, flags) : E_FAIL;
+}
+
+extern "C" __declspec(dllexport) int OkamiPresentChainSelfTest(const char* outPath, int breakMode) {
+    FILE* f = fopen(outPath, "w");
+    if (!f) {
+        return 1;
+    }
+    const int savedHooks = g_hookCount;
+    const LONG savedAliases = g_aliasCount, savedPatched = g_presentPatched;
+    if (savedHooks >= (int)(sizeof(g_hooks) / sizeof(g_hooks[0]))) {
+        fclose(f);
+        return 2;
+    }
+    InterlockedExchange(&g_presentChainBreak, breakMode);
+    static void* classVt[41];
+    static void* copyVt[41];
+    static void* partialVt[41];
+    static void* overVt[41];
+    static void* foreignVt[41];
+    for (int s = 0; s < 41; s++) {  // distinct, never called
+        classVt[s] = (void*)(uintptr_t)(0x10000 + 0x10 * s);
+        foreignVt[s] = (void*)(uintptr_t)(0x90000 + 0x10 * s);
+    }
+    classVt[8] = (void*)&chainNativePresent;
+    struct FakeSwapChain {
+        void** vptr;
+    } obj = {classVt};
+    IDXGISwapChain* sc = (IDXGISwapChain*)&obj;
+    // installPresentHook's entry, then its patch of the class's slot
+    g_hooks[g_hookCount].slot = &classVt[8];
+    g_hooks[g_hookCount].orig = &chainNativePresent;
+    g_hookCount++;
+    classVt[8] = (void*)&presentShim;
+    // the layer's copy, made after the patch
+    memcpy(copyVt, classVt, sizeof(copyVt));
+    g_chainCopyTime = (PresentFn)classVt[8];
+    copyVt[8] = (void*)&chainLayerThunk;
+    copyVt[22] = (void*)&chainLayerThunk;
+    obj.vptr = copyVt;
+    const PresentFn thunk = (PresentFn)copyVt[8];
+    InterlockedExchange(&g_presentPatched, 1);
+    InterlockedExchange(&g_chainNativeCalls, 0);
+    t_presentDepth = 1;
+    HRESULT hr = thunk(sc, 0, 0);
+    t_presentDepth = 0;
+    fprintf(f, "nested %08lX %ld\n", (unsigned long)hr, (long)g_chainNativeCalls);
+    InterlockedExchange(&g_presentPatched, 0);
+    InterlockedExchange(&g_chainNativeCalls, 0);
+    hr = thunk(sc, 0, 0);
+    fprintf(f, "unpatched %08lX %ld\n", (unsigned long)hr, (long)g_chainNativeCalls);
+    // copies whose other slots changed too: four (the class still), six (not)
+    memcpy(partialVt, copyVt, sizeof(partialVt));
+    memcpy(overVt, copyVt, sizeof(overVt));
+    const int changed[6] = {9, 10, 13, 14, 2, 12};
+    for (int i = 0; i < 6; i++) {
+        if (i < 4) {
+            partialVt[changed[i]] = (void*)(uintptr_t)(0x50000 + 0x10 * i);
+        }
+        overVt[changed[i]] = (void*)(uintptr_t)(0x60000 + 0x10 * i);
+    }
+    struct FakeSwapChain other = {partialVt};
+    IDXGISwapChain* osc = (IDXGISwapChain*)&other;
+    fprintf(f, "partial %d\n", origPresentFor(osc) == &chainNativePresent ? 1 : 0);
+    other.vptr = overVt;
+    fprintf(f, "overhooked %d\n", origPresentFor(osc) == &chainNativePresent ? 1 : 0);
+    other.vptr = foreignVt;
+    fprintf(f, "foreign %d\n", origPresentFor(osc) == &chainNativePresent ? 1 : 0);
+    // the settle rule: the native object at 0 ms, ReShade's proxy from 170 ms
+    SwapChainSettle st = {nullptr, 0};
+    const struct {
+        ULONGLONG ms;
+        const void* obj;
+    } steps[] = {{0, classVt},   {100, classVt}, {160, classVt}, {170, copyVt},
+                 {500, copyVt},  {669, copyVt},  {670, copyVt},  {700, copyVt},
+                 {2000, copyVt}};
+    for (const auto& s : steps) {
+        const bool ready = swapChainSettled(st, s.obj, s.ms);
+        fprintf(f, "settle %llu %s %d\n", (unsigned long long)s.ms,
+                s.obj == (const void*)classVt ? "native" : "proxy", ready ? 1 : 0);
+    }
+    // put everything back
+    InterlockedExchange(&g_aliasCount, savedAliases);
+    g_hookCount = savedHooks;
+    g_chainCopyTime = nullptr;
+    InterlockedExchange(&g_presentPatched, savedPatched);
+    InterlockedExchange(&g_presentChainBreak, 0);
+    return fclose(f) == 0 ? 0 : 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -2996,6 +3925,11 @@ static void selectGateSet(int) {}
 // ---------------------------------------------------------------------------
 
 static volatile LONG g_fps60 = 1;  // 1 = patched 60 fps, 0 = stock 30 fps
+
+static bool fastLoadRate() {
+    return g_fps60 && g_presentPatched;
+}
+
 // the fast mode's rung: 1 = 120 (where checkFpsImms allows it), 0 = 60; F9
 // cycles 30 -> 60 -> 120 -> 30
 static volatile LONG g_fast120 = 0;
@@ -4007,237 +4941,6 @@ static void nearResetForTest() {
     ReleaseSRWLockExclusive(&g_nearLock);
 }
 
-// What the watcher's installs ask for, in order, with the default ini.
-struct NearRequest {
-    const char* what;
-    size_t size;
-};
-static const NearRequest kNearRequests[] = {
-    {"slot gates", 8192},        {"movement", 8192},         {"action timers", 64 + 48 * 262},
-    {"memory timers", 48 * 422}, {"lea timers", 48 * 106},   {"frame clocks", 4096},
-    {"mode constants", 16},      {"mode multipliers", 4096}, {"phase steps", 512},
-    {"decay factors", 512},      {"shadow mode", 4096},      {"integer skips", 0x11B0},
-    {"day clock", 0x100},        {"menus", 0x2D0},           {"world anims", 0xB2D0},
-    {"task waits", 0x240},       {"draw distance", 4096},    {"harness", 4096},
-};
-static const int kNearRequestCount = (int)(sizeof(kNearRequests) / sizeof(kNearRequests[0]));
-
-// Every request handed out, in reach of every byte of the image both ways,
-// page-aligned, zeroed, apart from each other and within reach of each other,
-// and each chunk a granule clear of the image; then a block given back and
-// asked for again. Returns the failures.
-static int nearCheckRequests(FILE* rep, const char* label, const uint8_t* main, size_t span,
-                             uint8_t** got) {
-    int fails = 0, handed = 0;
-    for (int i = 0; i < kNearRequestCount; i++) {
-        got[i] = allocNear((uint8_t*)main, kNearRequests[i].size);
-        bool zero = true;
-        if (got[i]) {
-            handed++;
-            for (size_t j = 0; j < kNearRequests[i].size && zero; j++) zero = !got[i][j];
-            memset(got[i], 0xA0 + i, kNearRequests[i].size);
-        }
-        char at[48] = "NONE";
-        if (got[i]) {
-            long long d = (long long)(uint64_t)got[i] - (long long)(uint64_t)main;
-            snprintf(at, sizeof(at), "at main%s0x%llX%s", d < 0 ? "-" : "+",
-                     (unsigned long long)(d < 0 ? -d : d), zero ? "" : " NOT ZEROED");
-        }
-        fprintf(rep, "%s %s: %-16s %6zu bytes %s\n", got[i] && zero ? "ok  " : "FAIL", label,
-                kNearRequests[i].what, kNearRequests[i].size, at);
-        fails += !got[i] || !zero;
-    }
-    const int64_t kMax = 0x7FFFFFFFll, kMin = -0x80000000ll;
-    int64_t b = (int64_t)(uint64_t)main, e = b + (int64_t)span;
-    int64_t lowest = INT64_MAX, highest = INT64_MIN;
-    int reach = 0, align = 0, overlap = 0;
-    for (int i = 0; i < kNearRequestCount; i++) {
-        if (!got[i]) continue;
-        int64_t p = (int64_t)(uint64_t)got[i], q = p + (int64_t)kNearRequests[i].size;
-        // a rel32 from anywhere in the image to anywhere in the block, and back
-        reach += !(q - b <= kMax && p - e >= kMin && e - p <= kMax && b - q >= kMin);
-        align += (p & (int64_t)(kNearPage - 1)) != 0;
-        lowest = p < lowest ? p : lowest;
-        highest = q > highest ? q : highest;
-        for (int j = 0; j < i; j++) {
-            if (!got[j]) continue;
-            int64_t pj = (int64_t)(uint64_t)got[j], qj = pj + (int64_t)kNearRequests[j].size;
-            overlap += p < qj && pj < q;
-        }
-    }
-    bool mutual = !handed || highest - lowest <= kMax;
-    uint64_t gran = nearGranule();
-    int clear = 0;
-    for (int k = 0; k < g_nearChunkCount; k++) {
-        int64_t cb = (int64_t)(uint64_t)g_nearChunks[k].base;
-        int64_t ce = cb + (int64_t)(g_nearChunks[k].pages * kNearPage);
-        if (ce > b - (int64_t)gran && cb < e + (int64_t)gran) clear++;
-    }
-    fprintf(rep, "%s %s: %d of %d handed out; %d out of reach, %d not page-aligned, %d overlapping; "
-                 "all within one rel32 of each other %d; %d chunk(s), %d within a granule of the "
-                 "image\n",
-            handed == kNearRequestCount && !reach && !align && !overlap && mutual && !clear
-                ? "ok  "
-                : "FAIL",
-            label, handed, kNearRequestCount, reach, align, overlap, (int)mutual, g_nearChunkCount,
-            clear);
-    fails += (handed != kNearRequestCount) + reach + align + overlap + !mutual + clear;
-    // the world animations' pool given back (as a rollback does) and asked for again
-    int w = kNearRequestCount - 4;
-    if (got[w]) {
-        freeNear(got[w]);
-        uint8_t* again = allocNear((uint8_t*)main, kNearRequests[w].size);
-        bool zero = again != nullptr;
-        for (size_t j = 0; again && j < kNearRequests[w].size && zero; j++) zero = !again[j];
-        bool apart = again != nullptr;
-        for (int i = 0; again && i < kNearRequestCount; i++) {
-            if (i == w || !got[i]) continue;
-            apart &= again + kNearRequests[w].size <= got[i] ||
-                     got[i] + kNearRequests[i].size <= again;
-        }
-        fprintf(rep, "%s %s: %s given back and asked for again: %s, zeroed %d, apart from the "
-                     "rest %d\n",
-                again && zero && apart ? "ok  " : "FAIL", label, kNearRequests[w].what,
-                again ? (again == got[w] ? "the same block" : "another block") : "NONE", (int)zero,
-                (int)apart);
-        fails += !(again && zero && apart);
-        got[w] = again;
-    }
-    return fails;
-}
-
-// The loader's notification for a DLL named main.dll loaded after this one;
-// then main.dll mapped without running it, the requests with the space around
-// it free, and again with the space within reach filled but for `leave` single
-// granules spread through it (9 is what the reboot of 2026-09-25 left: the
-// tenth install failed). mode 1 (--break old) hands each request a region of
-// its own, as allocNear did before: the crowded run must then fail.
-extern "C" __declspec(dllexport) int OkamiCaveSelfTest(const char* mainPath, const char* outDir,
-                                                       int leave, int mode) {
-    char path[MAX_PATH];
-    snprintf(path, sizeof(path), "%s\\report.txt", outDir);
-    FILE* rep = fopen(path, "w");
-    if (!rep) {
-        return 2;
-    }
-    int fails = 0;
-    // The loader's notification. It is not sent for a DONT_RESOLVE_DLL_REFERENCES
-    // mapping, so this loads a DLL named main.dll the way the game loads the
-    // real one: a copy of the system's version.dll, whose DllMain does nothing.
-    {
-        bool registered = g_ldrCookie != nullptr;
-        char sys[MAX_PATH], stand[MAX_PATH];
-        GetSystemDirectoryA(sys, MAX_PATH);
-        strncat(sys, "\\version.dll", sizeof(sys) - strlen(sys) - 1);
-        snprintf(stand, sizeof(stand), "%s\\main.dll", outDir);
-        HMODULE s = CopyFileA(sys, stand, FALSE) ? LoadLibraryA(stand) : nullptr;
-        const uint8_t* sb = (const uint8_t*)s;
-        bool primed = s && g_nearChunkCount == 1 && g_nearFirstFor == sb &&
-                      g_nearFirstWhen == kNearWhenMapped &&
-                      g_nearChunks[0].pages * kNearPage == kNearChunk;
-        if (primed) {
-            uint64_t lo, hi, c = (uint64_t)g_nearChunks[0].base;
-            nearWindow(sb, nearImageSpan(sb), &lo, &hi);
-            primed = c >= lo && c + kNearChunk <= hi;
-        }
-        fprintf(rep, "%s notification: registered at load %d, %ld call(s), the last for %ls; a "
-                     "DLL named main.dll loaded: the first chunk %s, %zu KB, within reach\n",
-                registered && primed ? "ok  " : "FAIL", (int)registered, (long)g_ldrCalls,
-                g_ldrLast[0] ? g_ldrLast : L"-",
-                g_nearFirstWhen ? g_nearFirstWhen : "never reserved",
-                g_nearChunkCount ? g_nearChunks[0].pages * kNearPage / 1024 : 0);
-        fails += !(registered && primed);
-        if (s) FreeLibrary(s);
-        nearResetForTest();
-    }
-    HMODULE m = LoadLibraryExA(mainPath, nullptr, DONT_RESOLVE_DLL_REFERENCES);
-    if (!m) {
-        fprintf(rep, "FAIL load %s (%lu)\n", mainPath, GetLastError());
-        fclose(rep);
-        return 1;
-    }
-    const uint8_t* main = (const uint8_t*)m;
-    size_t span = nearImageSpan(main);
-
-    static uint8_t* got[kNearRequestCount];
-    // 1. room enough: everything in the first chunk
-    nearResetForTest();
-    g_nearTestOld = mode == 1;
-    fails += nearCheckRequests(rep, "roomy", main, span, got);
-    bool one = mode == 1 || (g_nearChunkCount == 1 && g_nearChunks[0].pages * kNearPage == kNearChunk);
-    fprintf(rep, "%s roomy: %d chunk(s)%s\n", one ? "ok  " : "FAIL", g_nearChunkCount,
-            mode == 1 ? " (old: one per request)" : ", expected one of 1024 KB");
-    fails += !one;
-
-    // 2. crowded: the window filled but for `leave` single granules
-    nearResetForTest();
-    uint64_t gran = nearGranule(), lo, hi;
-    nearWindow(main, span, &lo, &hi);
-    static uint64_t regions[8192][2];
-    int nr = 0;
-    uint64_t total = 0;
-    MEMORY_BASIC_INFORMATION mbi;
-    for (uint64_t a = lo & ~(gran - 1); a < hi && VirtualQuery((void*)a, &mbi, sizeof(mbi));
-         a = (uint64_t)mbi.BaseAddress + mbi.RegionSize) {
-        if (mbi.State != MEM_FREE) continue;
-        uint64_t rb = (uint64_t)mbi.BaseAddress > lo ? (uint64_t)mbi.BaseAddress : lo;
-        uint64_t re = (uint64_t)mbi.BaseAddress + mbi.RegionSize;
-        re = re < hi ? re : hi;
-        rb = (rb + gran - 1) & ~(gran - 1);
-        re &= ~(gran - 1);
-        if (re > rb && nr < 8192) {
-            regions[nr][0] = rb, regions[nr][1] = re, nr++;
-            total += (re - rb) / gran;
-        }
-    }
-    static void* holds[16384];
-    int nh = 0, holdFails = 0, kept = 0;
-    uint64_t idx = 0;
-    auto hold = [&](uint64_t from, uint64_t to) {
-        if (to <= from) return;
-        void* p = nh < 16384 ? VirtualAlloc((void*)from, (size_t)(to - from), MEM_RESERVE,
-                                            PAGE_NOACCESS)
-                             : nullptr;
-        if (p) holds[nh++] = p;
-        else holdFails++;
-    };
-    for (int r = 0; r < nr; r++) {
-        uint64_t rb = regions[r][0], re = regions[r][1], n = (re - rb) / gran, cur = rb;
-        while (kept < leave) {
-            uint64_t keep = ((2 * (uint64_t)kept + 1) * total) / (2 * (uint64_t)leave);
-            if (keep >= idx + n) break;
-            uint64_t at = rb + (keep - idx) * gran;
-            hold(cur, at);
-            cur = at + gran;
-            kept++;
-        }
-        hold(cur, re);
-        idx += n;
-    }
-    uint64_t left = 0;
-    for (uint64_t a = lo & ~(gran - 1); a < hi && VirtualQuery((void*)a, &mbi, sizeof(mbi));
-         a = (uint64_t)mbi.BaseAddress + mbi.RegionSize) {
-        if (mbi.State != MEM_FREE) continue;
-        uint64_t rb = ((uint64_t)mbi.BaseAddress + gran - 1) & ~(gran - 1);
-        uint64_t re = ((uint64_t)mbi.BaseAddress + mbi.RegionSize) & ~(gran - 1);
-        rb = rb > lo ? rb : lo;
-        re = re < hi ? re : hi;
-        if (re > rb) left += (re - rb) / gran;
-    }
-    bool filled = !holdFails && left <= (uint64_t)leave;
-    fprintf(rep, "%s crowded: %llu free granules within reach before, %llu after (asked %d), "
-                 "%d reservations, %d failed\n",
-            filled ? "ok  " : "FAIL", (unsigned long long)total, (unsigned long long)left, leave,
-            nh, holdFails);
-    fails += !filled;
-    fails += nearCheckRequests(rep, "crowded", main, span, got);
-    for (int i = 0; i < nh; i++) VirtualFree(holds[i], 0, MEM_RELEASE);
-    g_nearTestOld = false;
-    nearResetForTest();
-    fprintf(rep, "%s\n", fails ? "FAIL" : "PASS");
-    fclose(rep);
-    return fails ? 1 : 0;
-}
 
 // Fault injection for the offline self-tests of the grouped installs
 // (OkamiInstallFailSelfTest): writeProtected call number g_writeFailAt,
@@ -4862,20 +5565,31 @@ static void installStickDrift(uint8_t*& cur, uint8_t* end, float* scale) {
          " 0x2C, 0x48)", g_stickDriftDone, drifts, (double)k);
 }
 
-// Draw distance (ini DrawDistance: 1 = stock, up to 6)
+// Draw distance (ini DrawDistance: 1 = stock, up to 6; DrawDistanceKey cycles it)
 //
 // A placed model (cModel and every class under it: the scenery objects, grass
 // tufts, cObjBase) is drawn while its view depth (3E5F50: the camera-space z of
-// its position) is at most its own limit +D72 (1000 for most, 5000 for some,
-// +100 more for cObjBase), and it fades out over the last +D74 of that (20C620,
-// vtable slot 1 of 780 classes). DrawDistance = k multiplies the limit where
-// these read it, so objects are drawn, fade out and keep updating out to k
-// times their distance. Every reader of +D72 in the game was read by hand
-// (tools/verify_draw_distance.py re-scans for them): these eight scale; the
-// other ten stay as shipped: copies of a parent's limit into a child (27324C,
-// 3899AA, 3903F3; scaling them would square k), a floor of 2000 (5AB731), the
-// fade width's setup (207F21), and sound and activity ranges (21BF18, 21C04F,
-// 22C673, 22DA94, 2FE54C).
+// its position) is at most its own limit +D72, and it fades out over the last
+// +D74 of that (20C620, vtable slot 1 of all 780 classes). The limits are set
+// per class: 1000 by default, 600 to 5000 for most others, 20000 for the
+// bosses, some from data; cObjBase allows 100 more. DrawDistance = k
+// multiplies the limit where these read it, so objects are drawn, fade out
+// and keep updating out to k times their distance. Every reader of +D72 in
+// the game was read by hand (tools/verify_draw_distance.py re-scans for them):
+// these seven scale; the other eleven stay as shipped: copies of a parent's
+// limit into a child (27324C, 3899AA, 3903F3; scaling them would square k), a
+// floor of 2000 (5AB731), the fade width's setup (207F21), and sound and
+// activity ranges (21BF18, 21C04F, 227A45, 22C673, 22DA94, 2FE54C). 227A45 is
+// ut90's: its +110A only starts, switches and stops its looping sound 0x2A8.
+// The 304 classes with a cull of their own in slot 5 reach 20F1D0 from it, or
+// never cull by distance at all (cModel's own 20D030 tests the frustum, ut9a's
+// 22A300 the frustum after a few flags, et00's 2E1620 one flag bit), so these
+// seven cover every placed model's distance.
+//
+// What still limits it: the camera's far plane is 60000 (48326D), well past
+// 5000 x 6; the fog is per area (start main+B699C0, end +B699C4), and the
+// game already skips multi-part models past the fog's end (20C869), so the
+// fog is the real ceiling. The `fog:` log lines say where it is.
 static const uint32_t kDrawDistanceSites[][2] = {
     {0x20AD54, 0x20AD5B},  // cModel's cull (vtable slot 5, 20AC70): cmp ax, word [rbx+D72]
     {0x20F245, 0x20F24C},  // cObjBase's cull (20F1D0): movsx ecx, word [rbx+D72], +100
@@ -4884,7 +5598,6 @@ static const uint32_t kDrawDistanceSites[][2] = {
     {0x20C7BB, 0x20C7C3},  // 20C620's draw registration and LOD depth: movsx r9d
     {0x213D7B, 0x213D83},  // ut04's own fade band (213D50): movsx r8d
     {0x2E337D, 0x2E3384},  // et08's update, run while within the limit: movzx eax
-    {0x227A45, 0x227A4C},  // a near/far state +110A (227A0C): cmp ax, word [rdi+D72]
 };
 static const uint8_t kDrawDistanceOrig[][8] = {
     {0x66, 0x3B, 0x83, 0x72, 0x0D, 0x00, 0x00},
@@ -4894,7 +5607,6 @@ static const uint8_t kDrawDistanceOrig[][8] = {
     {0x44, 0x0F, 0xBF, 0x8B, 0x72, 0x0D, 0x00, 0x00},
     {0x44, 0x0F, 0xBF, 0x83, 0x72, 0x0D, 0x00, 0x00},
     {0x0F, 0xB7, 0x87, 0x72, 0x0D, 0x00, 0x00},
-    {0x66, 0x3B, 0x87, 0x72, 0x0D, 0x00, 0x00},
 };
 static int32_t* g_drawFactor = nullptr;  // the k the stubs multiply by
 static int g_drawDistanceDone = 0;
@@ -5037,8 +5749,46 @@ static void installDrawDistanceSites(uint8_t* cave, size_t caveSize, int k) {
          " updating out to %d times their distance)", k, g_drawDistanceDone, sites, k);
 }
 
+// The fog's start and end for the `fog:` lines, found through the two loads
+// that put them in the fog constants (3E3CD3 movss xmm3, [rip+d]; 3E3CDB
+// movss xmm4, [rip+d]: main+B699C0 and +B699C4 in this build); 20C869
+// compares the view depth with the second. Read only.
+static const volatile float* g_fogStart = nullptr;
+static const volatile float* g_fogEnd = nullptr;
+// its colour, for the scene control's `fog` (3E3CCC, 3E3D03, 3E3D1A: movzx
+// eax, byte [rip+d] of B699B4, +B5, +B6, each divided by 255 into the constants)
+static const volatile uint8_t* g_fogColour[3] = {nullptr, nullptr, nullptr};
+
+static void findFog() {
+    static const uint8_t loadStart[] = {0xF3, 0x0F, 0x10, 0x1D};  // movss xmm3, [rip+d]
+    static const uint8_t loadEnd[] = {0xF3, 0x0F, 0x10, 0x25};    // movss xmm4, [rip+d]
+    static const uint8_t loadByte[] = {0x0F, 0xB6, 0x05};         // movzx eax, byte [rip+d]
+    const uint8_t* a = g_eng.main + 0x3E3CD3;
+    const uint8_t* b = g_eng.main + 0x3E3CDB;
+    if (memcmp(a, loadStart, 4) != 0 || memcmp(b, loadEnd, 4) != 0) {
+        logf("draw distance: the fog's loads are not at 3E3CD3/3E3CDB, no fog: lines");
+        return;
+    }
+    int32_t da, db;
+    memcpy(&da, a + 4, 4);
+    memcpy(&db, b + 4, 4);
+    g_fogStart = (const volatile float*)(a + 8 + da);
+    g_fogEnd = (const volatile float*)(b + 8 + db);
+    static const uint32_t colourLoads[3] = {0x3E3CCC, 0x3E3D03, 0x3E3D1A};
+    for (int i = 0; i < 3; i++) {
+        const uint8_t* c = g_eng.main + colourLoads[i];
+        if (memcmp(c, loadByte, 3) != 0) {
+            g_fogColour[0] = g_fogColour[1] = g_fogColour[2] = nullptr;
+            break;
+        }
+        int32_t dc;
+        memcpy(&dc, c + 3, 4);
+        g_fogColour[i] = c + 7 + dc;
+    }
+}
+
 static void installDrawDistance() {
-    if (g_cfg.drawDistance <= 1) {
+    if (g_cfg.drawDistance <= 1 && !g_cfg.drawKeyVk && !g_cfg.sceneControl) {
         logf("draw distance: stock (DrawDistance=1)");
         return;
     }
@@ -5048,6 +5798,50 @@ static void installDrawDistance() {
         return;
     }
     installDrawDistanceSites(cave, 4096, g_cfg.drawDistance);
+    if (g_drawDistanceDone) {
+        findFog();
+        if (g_cfg.drawKeyVk) {
+            logf("draw distance: %s cycles it 1 -> 2 -> ... -> 6 -> 1 in game (1 computes what"
+                 " the game does)", g_cfg.drawKeyName);
+        }
+    }
+}
+
+static int drawDistanceSiteCount() {
+    return (int)(sizeof(kDrawDistanceSites) / sizeof(kDrawDistanceSites[0]));
+}
+
+// The factor in force: 1 when the stubs are not in.
+static int drawFactorNow() {
+    return (g_drawFactor && g_drawDistanceDone == drawDistanceSiteCount()) ? (int)*g_drawFactor : 1;
+}
+
+// From the watcher: the fog of the area the camera is in, when it changes by
+// 5% (10 units at least) and 10 s have passed since the last line, or at once
+// with force (a new factor). Says how far the usual limits reach now, so a
+// test can tell which factor still shows anything through the fog.
+static void fogLog(LONGLONG now, bool force) {
+    static float lastStart = 0.0f, lastEnd = 0.0f;
+    static LONGLONG lastAt = 0;
+    if (!g_fogEnd || g_drawDistanceDone != drawDistanceSiteCount()) {
+        return;
+    }
+    const float start = *g_fogStart, end = *g_fogEnd;
+    if (!(end > 0.0f && end < 1.0e7f)) {
+        return;  // no area loaded yet
+    }
+    const float tol = fmaxf(10.0f, 0.05f * lastEnd);
+    const bool moved = fabsf(end - lastEnd) > tol || fabsf(start - lastStart) > tol;
+    if (!force && (!moved || (lastAt && now - lastAt < 10 * g_qpcFreq))) {
+        return;
+    }
+    const int k = drawFactorNow();
+    logf("fog: %.0f to %.0f here; at draw distance x%d a limit of 1000 reaches %d, 5000 "
+         "reaches %d%s", (double)start, (double)end, k, 1000 * k, 5000 * k > 32767 ? 32767 : 5000 * k,
+         1000.0f * (float)k > end ? " (past the fog's end)" : "");
+    lastStart = start;
+    lastEnd = end;
+    lastAt = now;
 }
 
 // f(ts) = ts (1 - k^ts) / (1 - k) while on; 1, the shipped code, otherwise.
@@ -6297,13 +7091,18 @@ static uint8_t g_fcGateShift = 0xFF;
 
 // base + (now - fc0) / n, rebased when n changes (so it never jumps) or when
 // the counter runs backwards (flower_startup's memset); the counter itself
-// while n is 0. The same arithmetic as updateSlowFrame.
+// while n is 0. As updateSlowFrame, except that fc0 goes on a multiple of n:
+// a stock tick then starts where the counter is 0 mod n, the tick F1's gates
+// (fc & mask) and the frame gates count it on. The loading screen's paw
+// count is paced by both, H(10,0) at main+4003E0 and world_anims.h's count
+// at main+40059A; with fc0 where the rebase fell, the two met only when that
+// was a multiple of n, and otherwise the paws never walked.
 static uint32_t scaledCounter(uint32_t now, uint32_t n, uint32_t& base, uint32_t& fc0,
                               uint32_t& curN) {
     int32_t since = (int32_t)(now - fc0);
     if (n != curN || since < 0) {
         base = curN ? base + (since > 0 ? (uint32_t)since / curN : 0) : now;
-        fc0 = now;
+        fc0 = n ? now - now % n : now;  // (now - fc0) / n is 0 here: no jump
         curN = n;
     }
     return n ? base + (now - fc0) / n : now;
@@ -7005,6 +7804,279 @@ static void updateConstPools() {
 #include "enemy_watch_runtime.h"
 #include "task_wait_runtime.h"
 
+// ---------------------------------------------------------------------------
+// The caves' offline self-test (OkamiCaveSelfTest), with the installs' sizes
+// ---------------------------------------------------------------------------
+// What the watcher's installs ask for, in order, with the default ini (and
+// the slot gates' page): the timers' caves from their tables' sizes, the
+// generated families' pools from their headers, so the self-test asks for
+// what the game does. Until 2026-11-27 these were typed in and had gone
+// short (the world anims' pool at 45 KB for 297, the timers sized for
+// 262/422/106 sites where the tables have 237/416/101); a run in the game
+// then used 396 KB in 17 blocks. Here, below the headers, for their sizes.
+struct NearRequest {
+    const char* what;
+    size_t size;
+};
+static const NearRequest kNearRequests[] = {
+    {"slot gates", 8192},
+    {"movement", 8192},
+    {"action timers", 64 + 48 * (sizeof(kTimerSites) / sizeof(kTimerSites[0]))},  // their kStub
+    {"memory timers", 48 * (sizeof(kMemTimerSites) / sizeof(kMemTimerSites[0]))},
+    {"lea timers", 48 * (sizeof(kLeaTimerSites) / sizeof(kLeaTimerSites[0]))},
+    {"frame clocks", 4096},
+    {"mode constants", sizeof(float) * 4},
+    {"mode multipliers", 4096},
+    {"phase steps", sizeof(float) * 128},
+    {"decay factors", sizeof(float) * 128},
+    {"shadow mode", kShCaveSize},
+    {"integer skips", kIntegerSkipPoolSize},
+    {"day clock", kDayPoolSize},
+    {"menus", kMenuPoolSize},
+    {"world anims", kWorldPoolSize},
+    {"task waits", kTaskWaitPoolSize},
+    {"draw distance", 4096},
+    {"harness", 4096},
+};
+static const int kNearRequestCount = (int)(sizeof(kNearRequests) / sizeof(kNearRequests[0]));
+
+// Every request handed out, in reach of every byte of the image both ways,
+// page-aligned, zeroed, apart from each other and within reach of each other,
+// and each chunk a granule clear of the image; then a block given back and
+// asked for again. With upTo, only the requests that size or smaller must be
+// handed out; a larger one without a block is noted, not failed. Returns the
+// failures.
+static int nearCheckRequests(FILE* rep, const char* label, const uint8_t* main, size_t span,
+                             uint8_t** got, size_t upTo = 0) {
+    int fails = 0, handed = 0, needed = 0;
+    for (int i = 0; i < kNearRequestCount; i++) {
+        const bool must = !upTo || kNearRequests[i].size <= upTo;
+        needed += must ? 1 : 0;
+        got[i] = allocNear((uint8_t*)main, kNearRequests[i].size);
+        bool zero = true;
+        if (got[i]) {
+            handed++;
+            for (size_t j = 0; j < kNearRequests[i].size && zero; j++) zero = !got[i][j];
+            memset(got[i], 0xA0 + i, kNearRequests[i].size);
+        } else if (!must) {
+            fprintf(rep, "note %s: %-16s %6zu bytes NONE: more than a granule, it needs the "
+                         "first chunk\n",
+                    label, kNearRequests[i].what, kNearRequests[i].size);
+            continue;
+        }
+        char at[48] = "NONE";
+        if (got[i]) {
+            long long d = (long long)(uint64_t)got[i] - (long long)(uint64_t)main;
+            snprintf(at, sizeof(at), "at main%s0x%llX%s", d < 0 ? "-" : "+",
+                     (unsigned long long)(d < 0 ? -d : d), zero ? "" : " NOT ZEROED");
+        }
+        fprintf(rep, "%s %s: %-16s %6zu bytes %s\n", got[i] && zero ? "ok  " : "FAIL", label,
+                kNearRequests[i].what, kNearRequests[i].size, at);
+        fails += !got[i] || !zero;
+    }
+    const int64_t kMax = 0x7FFFFFFFll, kMin = -0x80000000ll;
+    int64_t b = (int64_t)(uint64_t)main, e = b + (int64_t)span;
+    int64_t lowest = INT64_MAX, highest = INT64_MIN;
+    int reach = 0, align = 0, overlap = 0;
+    for (int i = 0; i < kNearRequestCount; i++) {
+        if (!got[i]) continue;
+        int64_t p = (int64_t)(uint64_t)got[i], q = p + (int64_t)kNearRequests[i].size;
+        // a rel32 from anywhere in the image to anywhere in the block, and back
+        reach += !(q - b <= kMax && p - e >= kMin && e - p <= kMax && b - q >= kMin);
+        align += (p & (int64_t)(kNearPage - 1)) != 0;
+        lowest = p < lowest ? p : lowest;
+        highest = q > highest ? q : highest;
+        for (int j = 0; j < i; j++) {
+            if (!got[j]) continue;
+            int64_t pj = (int64_t)(uint64_t)got[j], qj = pj + (int64_t)kNearRequests[j].size;
+            overlap += p < qj && pj < q;
+        }
+    }
+    bool mutual = !handed || highest - lowest <= kMax;
+    uint64_t gran = nearGranule();
+    int clear = 0;
+    for (int k = 0; k < g_nearChunkCount; k++) {
+        int64_t cb = (int64_t)(uint64_t)g_nearChunks[k].base;
+        int64_t ce = cb + (int64_t)(g_nearChunks[k].pages * kNearPage);
+        if (ce > b - (int64_t)gran && cb < e + (int64_t)gran) clear++;
+    }
+    fprintf(rep, "%s %s: %d of %d handed out (%d needed); %d out of reach, %d not page-aligned, "
+                 "%d overlapping; all within one rel32 of each other %d; %d chunk(s), %d within a "
+                 "granule of the image\n",
+            handed >= needed && !reach && !align && !overlap && mutual && !clear ? "ok  " : "FAIL",
+            label, handed, kNearRequestCount, needed, reach, align, overlap, (int)mutual,
+            g_nearChunkCount, clear);
+    fails += (handed < needed) + reach + align + overlap + !mutual + clear;
+    // the world animations' pool given back (as a rollback does) and asked for again
+    int w = kNearRequestCount - 4;
+    if (got[w]) {
+        freeNear(got[w]);
+        uint8_t* again = allocNear((uint8_t*)main, kNearRequests[w].size);
+        bool zero = again != nullptr;
+        for (size_t j = 0; again && j < kNearRequests[w].size && zero; j++) zero = !again[j];
+        bool apart = again != nullptr;
+        for (int i = 0; again && i < kNearRequestCount; i++) {
+            if (i == w || !got[i]) continue;
+            apart &= again + kNearRequests[w].size <= got[i] ||
+                     got[i] + kNearRequests[i].size <= again;
+        }
+        fprintf(rep, "%s %s: %s given back and asked for again: %s, zeroed %d, apart from the "
+                     "rest %d\n",
+                again && zero && apart ? "ok  " : "FAIL", label, kNearRequests[w].what,
+                again ? (again == got[w] ? "the same block" : "another block") : "NONE", (int)zero,
+                (int)apart);
+        fails += !(again && zero && apart);
+        got[w] = again;
+    }
+    return fails;
+}
+
+// The loader's notification for a DLL named main.dll loaded after this one;
+// then main.dll mapped without running it, the requests with the space around
+// it free, and again with the space within reach filled but for `leave` single
+// granules spread through it (9 is what the reboot of 2026-09-25 left: the
+// tenth install failed): with the first chunk reserved before, as the
+// notification does, every request; without it, every request a granule
+// holds (the world anims' pool needs the first chunk). mode 1 (--break old)
+// hands each request a region of its own, as allocNear did before: the
+// crowded runs must then fail.
+extern "C" __declspec(dllexport) int OkamiCaveSelfTest(const char* mainPath, const char* outDir,
+                                                       int leave, int mode) {
+    char path[MAX_PATH];
+    snprintf(path, sizeof(path), "%s\\report.txt", outDir);
+    FILE* rep = fopen(path, "w");
+    if (!rep) {
+        return 2;
+    }
+    int fails = 0;
+    // The loader's notification. It is not sent for a DONT_RESOLVE_DLL_REFERENCES
+    // mapping, so this loads a DLL named main.dll the way the game loads the
+    // real one: a copy of the system's version.dll, whose DllMain does nothing.
+    {
+        bool registered = g_ldrCookie != nullptr;
+        char sys[MAX_PATH], stand[MAX_PATH];
+        GetSystemDirectoryA(sys, MAX_PATH);
+        strncat(sys, "\\version.dll", sizeof(sys) - strlen(sys) - 1);
+        snprintf(stand, sizeof(stand), "%s\\main.dll", outDir);
+        HMODULE s = CopyFileA(sys, stand, FALSE) ? LoadLibraryA(stand) : nullptr;
+        const uint8_t* sb = (const uint8_t*)s;
+        bool primed = s && g_nearChunkCount == 1 && g_nearFirstFor == sb &&
+                      g_nearFirstWhen == kNearWhenMapped &&
+                      g_nearChunks[0].pages * kNearPage == kNearChunk;
+        if (primed) {
+            uint64_t lo, hi, c = (uint64_t)g_nearChunks[0].base;
+            nearWindow(sb, nearImageSpan(sb), &lo, &hi);
+            primed = c >= lo && c + kNearChunk <= hi;
+        }
+        fprintf(rep, "%s notification: registered at load %d, %ld call(s), the last for %ls; a "
+                     "DLL named main.dll loaded: the first chunk %s, %zu KB, within reach\n",
+                registered && primed ? "ok  " : "FAIL", (int)registered, (long)g_ldrCalls,
+                g_ldrLast[0] ? g_ldrLast : L"-",
+                g_nearFirstWhen ? g_nearFirstWhen : "never reserved",
+                g_nearChunkCount ? g_nearChunks[0].pages * kNearPage / 1024 : 0);
+        fails += !(registered && primed);
+        if (s) FreeLibrary(s);
+        nearResetForTest();
+    }
+    HMODULE m = LoadLibraryExA(mainPath, nullptr, DONT_RESOLVE_DLL_REFERENCES);
+    if (!m) {
+        fprintf(rep, "FAIL load %s (%lu)\n", mainPath, GetLastError());
+        fclose(rep);
+        return 1;
+    }
+    const uint8_t* main = (const uint8_t*)m;
+    size_t span = nearImageSpan(main);
+
+    static uint8_t* got[kNearRequestCount];
+    // 1. room enough: everything in the first chunk
+    nearResetForTest();
+    g_nearTestOld = mode == 1;
+    fails += nearCheckRequests(rep, "roomy", main, span, got);
+    bool one = mode == 1 || (g_nearChunkCount == 1 && g_nearChunks[0].pages * kNearPage == kNearChunk);
+    fprintf(rep, "%s roomy: %d chunk(s)%s\n", one ? "ok  " : "FAIL", g_nearChunkCount,
+            mode == 1 ? " (old: one per request)" : ", expected one of 1024 KB");
+    fails += !one;
+
+    // 2. crowded: the window filled but for `leave` single granules. First
+    // with the first chunk reserved before (the loader's notification does
+    // that when main.dll is mapped): every request handed out. Then with
+    // none: every request a granule holds still handed out; a larger one (the
+    // world anims' pool, 292 KB) is noted as needing the first chunk.
+    static uint64_t regions[8192][2];
+    static void* holds[16384];
+    for (int primed = 1; primed >= 0; primed--) {
+        const char* label = primed ? "crowded" : "crowded, no first chunk";
+        nearResetForTest();
+        if (primed) {
+            nearPrime(main, span, "for the crowded run");
+        }
+        uint64_t gran = nearGranule(), lo, hi;
+        nearWindow(main, span, &lo, &hi);
+        int nr = 0;
+        uint64_t total = 0;
+        MEMORY_BASIC_INFORMATION mbi;
+        for (uint64_t a = lo & ~(gran - 1); a < hi && VirtualQuery((void*)a, &mbi, sizeof(mbi));
+             a = (uint64_t)mbi.BaseAddress + mbi.RegionSize) {
+            if (mbi.State != MEM_FREE) continue;
+            uint64_t rb = (uint64_t)mbi.BaseAddress > lo ? (uint64_t)mbi.BaseAddress : lo;
+            uint64_t re = (uint64_t)mbi.BaseAddress + mbi.RegionSize;
+            re = re < hi ? re : hi;
+            rb = (rb + gran - 1) & ~(gran - 1);
+            re &= ~(gran - 1);
+            if (re > rb && nr < 8192) {
+                regions[nr][0] = rb, regions[nr][1] = re, nr++;
+                total += (re - rb) / gran;
+            }
+        }
+        int nh = 0, holdFails = 0, kept = 0;
+        uint64_t idx = 0;
+        auto hold = [&](uint64_t from, uint64_t to) {
+            if (to <= from) return;
+            void* p = nh < 16384 ? VirtualAlloc((void*)from, (size_t)(to - from), MEM_RESERVE,
+                                                PAGE_NOACCESS)
+                                 : nullptr;
+            if (p) holds[nh++] = p;
+            else holdFails++;
+        };
+        for (int r = 0; r < nr; r++) {
+            uint64_t rb = regions[r][0], re = regions[r][1], n = (re - rb) / gran, cur = rb;
+            while (kept < leave) {
+                uint64_t keep = ((2 * (uint64_t)kept + 1) * total) / (2 * (uint64_t)leave);
+                if (keep >= idx + n) break;
+                uint64_t at = rb + (keep - idx) * gran;
+                hold(cur, at);
+                cur = at + gran;
+                kept++;
+            }
+            hold(cur, re);
+            idx += n;
+        }
+        uint64_t left = 0;
+        for (uint64_t a = lo & ~(gran - 1); a < hi && VirtualQuery((void*)a, &mbi, sizeof(mbi));
+             a = (uint64_t)mbi.BaseAddress + mbi.RegionSize) {
+            if (mbi.State != MEM_FREE) continue;
+            uint64_t rb = ((uint64_t)mbi.BaseAddress + gran - 1) & ~(gran - 1);
+            uint64_t re = ((uint64_t)mbi.BaseAddress + mbi.RegionSize) & ~(gran - 1);
+            rb = rb > lo ? rb : lo;
+            re = re < hi ? re : hi;
+            if (re > rb) left += (re - rb) / gran;
+        }
+        bool filled = !holdFails && left <= (uint64_t)leave;
+        fprintf(rep, "%s %s: %llu free granules within reach before, %llu after (asked %d), "
+                     "%d reservations, %d failed\n",
+                filled ? "ok  " : "FAIL", label, (unsigned long long)total,
+                (unsigned long long)left, leave, nh, holdFails);
+        fails += !filled;
+        fails += nearCheckRequests(rep, label, main, span, got, primed ? 0 : gran);
+        for (int i = 0; i < nh; i++) VirtualFree(holds[i], 0, MEM_RELEASE);
+    }
+    g_nearTestOld = false;
+    nearResetForTest();
+    fprintf(rep, "%s\n", fails ? "FAIL" : "PASS");
+    fclose(rep);
+    return fails ? 1 : 0;
+}
+
 // Offline self-test, driven by tools/verify_const_pools.py. Maps main.dll
 // without running any of it and runs the real install, then drives the slots
 // one tick at a time through every combination of fps, stock context, the
@@ -7223,12 +8295,123 @@ static void checkFpsImms() {
     g_fpsImmsOk = true;
 }
 
-// Retune flower_tick's mode-1 branch between the 60 and 120 fps rungs.
+// ---------------------------------------------------------------------------
+// The engine's own frame limiter
+//
+// GXPacket::update calls two callbacks each frame that main+4B64F0 hands it:
+// 4B57F0 clears the limiter's no-wait flag (main+B6C4E0, the limiter's +28;
+// nothing sets it), and 4B52B0 jumps to sub_4B6BF0 with the limiter at
+// main+B6C4B8 and the frame-skip setting ([rcx+0x25]). The cap `mov r8d, 60`
+// (4B6BFD), divided by that setting when it is above 1, becomes a period
+// (OSFPSToTicks), and the limiter spins on OSGetTick, yielding only with more
+// than 16 ms to go, until that long has passed since it last returned; then
+// it takes now as its start (+0), so it is a shortest-frame limiter, not a
+// grid. Its spin is the frame's last work before the game calls Present.
+//
+// At F9's 30 that is the game's pacing: 60 / 2. Up to 1.0.4, at 60 and 120 the
+// ladder raised the cap to the rate while the patch paced as well (paceFrame,
+// after Present), so two limiters ran at one rate with an arbitrary phase
+// between them. The engine's spin took whatever the patch's grid left, a core
+// spun, and the patch's pacer found most frames late within its tolerance and
+// never waited (seen 2026-11-27: thousands a minute, the game's part of the
+// frame 4 or 8 ms by the window whatever the load, with or without
+// ReLimiter). The presents were even only because the engine's spin, last,
+// paced them.
+//
+// So at 60 and 120, while the patch's Present hook is in, the cap goes half
+// again above the rate (90, 180) and the patch waits in the shim before
+// Present instead of after it, so it presents at its slot as the engine did
+// (paced after Present with the engine loose, the presents wandered by the
+// game's own time: 13% of the gaps over 0.5 ms off at 120, against 0.2%). The
+// engine's period (11.1, 5.56 ms) is shorter than the shortest frame the
+// patch's grid can start: the slot less the tolerance it keeps a late frame
+// within (12.5, 6.25 ms; a quarter above would be 6.67 at 120 and still bind
+// after such a frame), so its spin never binds while the patch paces. With
+// the hook out (a swap chain being re-created) the cap is the rate again
+// within one watcher pass, and in that pass the engine still holds the game
+// at 150% instead of letting it run free. F9's 30 gets the shipped 60 back.
+// FixEngineLimiter=0, or the scene control's `limiter stock`, keeps the cap at
+// the rate and the patch's wait after Present, as 1.0.0..1.0.4 did
+// (tools/verify_engine_limiter.py checks the limiter's code and the margins).
+// ---------------------------------------------------------------------------
+static const uint32_t kEngineCapRva = 0x4B6BFD;  // mov r8d, imm32: 41 B8 imm32
+static uint32_t g_engineCapNow = 0;              // the cap last written or found (0 = not yet)
+static bool g_engineCapBad = false;              // not the instruction expected: left alone
+static volatile LONG g_engineCapMuted = 0;       // the scene control's `limiter stock`
+
+// The cap for a state: the shipped 60 at 30 fps (the engine halves it); the
+// rate when the patch does not pace (the fix off or muted, or no hook); half
+// again above the rate when it does.
+static uint32_t engineCapFor(bool fps60, bool fast, bool fix, bool muted, bool hooked) {
+    if (!fps60) {
+        return 60;
+    }
+    const uint32_t rate = fast ? 120 : 60;
+    return (fix && !muted && hooked) ? rate + rate / 2 : rate;
+}
+
+// From the watcher, every pass, and on a rung change: the cap for now.
+static void applyEngineCap() {
+    if (g_engineCapBad || !g_eng.main) {
+        return;
+    }
+    uint8_t* at = g_eng.main + kEngineCapRva;
+    if (!g_engineCapNow) {
+        uint32_t imm;
+        memcpy(&imm, at + 2, 4);
+        if (at[0] != 0x41 || at[1] != 0xB8 || (imm != 60 && imm != 120)) {
+            g_engineCapBad = true;
+            logf("engine limiter: main+%X is not mov r8d, 60 or 120; left alone", kEngineCapRva);
+            return;
+        }
+        g_engineCapNow = imm;
+    }
+    // a loading screen run fast lifts the engine's limiter to 1000 (1 ms)
+    const uint32_t want = g_fastLoadNow && g_fps60 && g_presentPatched
+                              ? 1000u
+                              : engineCapFor(g_fps60 != 0, g_fpsImmsFast, g_cfg.fixEngineLimiter,
+                                             g_engineCapMuted != 0, g_presentPatched != 0);
+    const uint32_t rate = g_fpsImmsFast ? 120u : 60u;
+    if (want != g_engineCapNow && writeProtected(at + 2, &want, 4)) {
+        logf("engine limiter: cap %u -> %u (%s)", g_engineCapNow, want,
+             !g_fps60       ? "30 fps: the game's own pacing, as shipped"
+             : want == rate ? "at the rate: the engine paces too, the patch after Present"
+                            : "above the rate: the patch alone paces, before Present");
+        g_engineCapNow = want;
+    }
+    // the cap as it is, not as wanted: a failed write leaves the engine pacing
+    const LONG before = (g_fps60 && g_presentPatched && g_engineCapNow > rate) ? 1 : 0;
+    if (before != g_paceBefore) {
+        InterlockedExchange(&g_paceBefore, before);
+    }
+}
+
+// Offline, for tools/verify_engine_limiter.py: engineCapFor over every state,
+// one line each: `fps60 fast fix muted hooked cap`.
+extern "C" __declspec(dllexport) int OkamiEngineCapSelfTest(const char* outPath) {
+    FILE* f = fopen(outPath, "w");
+    if (!f) {
+        return 1;
+    }
+    for (int s = 0; s < 32; s++) {
+        const bool b[5] = {(s & 1) != 0, (s & 2) != 0, (s & 4) != 0, (s & 8) != 0, (s & 16) != 0};
+        fprintf(f, "%d %d %d %d %d %u\n", b[0], b[1], b[2], b[3], b[4],
+                engineCapFor(b[0], b[1], b[2], b[3], b[4]));
+    }
+    fclose(f);
+    return 0;
+}
+
+// Retune flower_tick's mode-1 branch between the 60 and 120 fps rungs. The
+// limiter's cap is in the table for the check, but applyEngineCap writes it.
 static void applyFpsLadder(bool fast) {
     if (!g_fpsImmsOk || fast == g_fpsImmsFast) {
         return;
     }
     for (auto& f : kFpsImms) {
+        if (f.rva == kEngineCapRva) {
+            continue;
+        }
         uint32_t want = fast ? f.fast : f.stock;
         if (!writeProtected(g_eng.main + f.rva + f.immOff, &want, f.immLen)) {
             logf("120 fps: could not write the %s, leaving the ladder alone", f.what);
@@ -7237,10 +8420,996 @@ static void applyFpsLadder(bool fast) {
     }
     g_fpsImmsFast = fast;
     InterlockedExchange(&g_targetHz, fast ? 120 : 60);
-    g_gridEpoch = 0;
+    paceReset();  // after the rate: the new grid is at the new rate
     setConfigRefleshRate(fast ? 120.0f : 60.0f);
+    applyEngineCap();  // the limiter's cap follows the rung at once
     logf("frame ladder -> %d fps (timeScale %s, shift %d)", fast ? 120 : 60,
          fast ? "0.25" : "0.5", fast ? 2 : 1);
+}
+
+// ---------------------------------------------------------------------------
+// Two of the engine's worker threads spin
+//
+// flower_kernel's OSYieldThread takes microseconds and sleeps us / 1000 ms
+// (Sleep). Two of main.dll's worker loops yield 10 us between their polls,
+// which is Sleep(0): it returns at once whenever no other thread waits for
+// the core, so each loop spins a full core from the boot to the exit, in
+// play, in the menus, paused, at every rate, stock or patched. One, the
+// thread main+1B0040, walks 16 request slots, works through the filled ones
+// and copies their buffers back; the other, main+1417A0 (started at
+// main+140590), parses a resource package (DDS, EMD, EFF, PAC, SCP and so
+// on) a job at a time, taking and giving back a semaphore each pass, so half
+// its time is in the kernel. Seen 2026-11-27 with a per-thread profile of
+// the game in play at 120: 2.2 cores of CPU, 1.96 of them these two.
+//
+// The engine's other worker loops yield 1000 us, a real Sleep(1) (the save
+// data thread's, 142A73 and 151D1D); FixWorkerSpin gives these two the same.
+// With the patch's timeBeginPeriod(1) (initTiming) a pass then takes 1 to 2
+// ms, so a job waits that long at most to be picked up. Measured in game the
+// same day: the process's CPU 2.22 cores -> 0.26, the game's part of the
+// frame the same, area loads (Kamiki and Shinshu Field, both ways,
+// alternated) the same within a frame or two, and the boot's and a save's
+// loads as before. Neither thread does much in an area load; the main thread
+// loads. Without ReLimiter the pacer's timer then woke past its margin about
+// four times as often (0.05% of the waits more than 0.5 ms past the slot,
+// against 0.2%); FixWakePriority takes that back (frameThreadPriority).
+// FixWorkerSpin=0 leaves the 10 us, and the scene control's `workers
+// stock|sleep` switches live.
+// tools/verify_worker_spin.py checks OSYieldThread, the loops, the sites, and
+// that no other patch touches them.
+// ---------------------------------------------------------------------------
+struct WorkerYield {
+    uint32_t rva;  // mov ecx, imm32 (B9 imm32), then call [rip+OSYieldThread] (FF 15 disp32)
+    const char* what;
+};
+static const WorkerYield kWorkerYields[] = {
+    {0x1B0158, "the request slots' thread (main+1B0040)"},
+    {0x141A30, "the package parser's thread (main+1417A0)"},
+};
+static const uint32_t kWorkerYieldStock = 10;    // us: Sleep(0), a spin
+static const uint32_t kWorkerYieldSleep = 1000;  // us: Sleep(1), as the engine's other workers
+static bool g_workerYieldOk[2] = {};             // the site passed installWorkerYields' check
+static volatile LONG g_workerYieldsSleep = 0;    // the yields as written: 1 = 1000 us
+
+// Each checked site's immediate: 1000 us (sleep) or the stock 10.
+static void setWorkerYields(bool sleep) {
+    const uint32_t want = sleep ? kWorkerYieldSleep : kWorkerYieldStock;
+    bool all = true;
+    for (int i = 0; i < 2; i++) {
+        if (!g_workerYieldOk[i]) {
+            continue;
+        }
+        uint8_t* at = g_eng.main + kWorkerYields[i].rva;
+        uint32_t cur;
+        memcpy(&cur, at + 1, 4);
+        if (cur != want && !writeProtected(at + 1, &want, 4)) {
+            logf("worker yields: could not write main+%X", kWorkerYields[i].rva);
+            all = false;
+        }
+    }
+    InterlockedExchange(&g_workerYieldsSleep, sleep && all ? 1 : 0);
+}
+
+static void installWorkerYields() {
+    if (!g_eng.main || !g_eng.fk) {
+        return;
+    }
+    const void* yield = (const void*)GetProcAddress((HMODULE)g_eng.fk, "OSYieldThread");
+    int ok = 0;
+    for (int i = 0; i < 2; i++) {
+        const uint8_t* at = g_eng.main + kWorkerYields[i].rva;
+        uint32_t imm;
+        int32_t disp;
+        memcpy(&imm, at + 1, 4);
+        memcpy(&disp, at + 7, 4);
+        // the call goes through main.dll's import of OSYieldThread
+        const bool viaImport = at[5] == 0xFF && at[6] == 0x15 && yield &&
+                               *(const void* const*)(at + 11 + disp) == yield;
+        g_workerYieldOk[i] = at[0] == 0xB9 && imm == kWorkerYieldStock && viaImport;
+        if (!g_workerYieldOk[i]) {
+            logf("worker yields: main+%X (%s) is not mov ecx, 10 before a call to "
+                 "OSYieldThread; left alone", kWorkerYields[i].rva, kWorkerYields[i].what);
+        }
+        ok += g_workerYieldOk[i] ? 1 : 0;
+    }
+    if (!g_cfg.fixWorkerSpin) {
+        logf("worker yields: as shipped (FixWorkerSpin=0): two loops yield 10 us, Sleep(0), "
+             "a core each");
+        return;
+    }
+    setWorkerYields(true);
+    logf("worker yields: %d of 2 loops sleep 1 ms between polls (stock 10 us, Sleep(0): a "
+         "core each)", ok);
+}
+
+// ---------------------------------------------------------------------------
+// The intro logos (SkipIntro)
+//
+// The title, cTitle (a static object at main+B74400), runs a state machine:
+// main+600FF0 dispatches on its byte +14, the step within a state is +15.
+// The first time in a session (main+5FF830, which then sets bit 27 of
+// main+B6ACC4) it starts in state 0, main+601270, which shows the CAPCOM,
+// HEXA DRIVE and CRIWARE logos: some 16 s after the boot's loading screen,
+// each logo held for its frames unless a button cuts it short. State 0's
+// first test is a skip the game never asks for: with bit 15 of the flags at
+// main+B6ACC8 set, it clears the bit and goes to state 2, where the last
+// logo hands over, before any logo is drawn. Nothing in main.dll sets that
+// bit, and every write to the word is a one-bit lock cmpxchg, so a bit set
+// here stays until state 0 takes it. With SkipIntro the install sets it, a
+// few seconds before the title starts. Measured 2026-11-27: the story
+// scroll began 5.4 s after the patch was ready instead of 23.5, and the
+// title, a save's load and play went on as usual. A title already past its
+// first step (a late install) is left alone, since a skip mid-logo would
+// leave that logo's sprite on screen. SkipIntro=0 keeps the logos.
+// tools/verify_skip_intro.py checks the title's code and the flags' writes.
+// ---------------------------------------------------------------------------
+static const uint32_t kTitleRva = 0xB74400;       // cTitle
+static const uint32_t kTitleFlagsRva = 0xB6ACC8;  // the flags its state 0 tests
+static const uint32_t kTitleLogosRva = 0x601270;  // state 0
+static const LONG kTitleSkipBit = 15;
+
+static void installSkipIntro() {
+    if (!g_cfg.skipIntro || !g_eng.main) {
+        return;
+    }
+    const uint8_t* s = g_eng.main + kTitleLogosRva;
+    int32_t disp;
+    memcpy(&disp, s + 8, 4);
+    // mov edx, [flags]; mov rbx, rcx; mov eax, edx; shr eax, 15; test al, 1;
+    // je ...; and, past the skip's lock cmpxchg, mov word [rbx+14], 2
+    const bool code = s[6] == 0x8B && s[7] == 0x15 &&
+                      (int64_t)kTitleLogosRva + 12 + disp == (int64_t)kTitleFlagsRva &&
+                      !memcmp(s + 0x0C, "\x48\x8B\xD9\x8B\xC2\xC1\xE8\x0F\xA8\x01\x74", 11) &&
+                      !memcmp(s + 0x43, "\x66\xC7\x43\x14\x02\x00", 6);
+    if (!code) {
+        logf("skip intro: main+%X is not the title's logo state as expected; the logos stay",
+             kTitleLogosRva);
+        return;
+    }
+    const uint8_t* title = g_eng.main + kTitleRva;
+    if (title[0x14] != 0 || title[0x15] != 0) {
+        logf("skip intro: the title has already started (state %u, step %u); the logos stay",
+             title[0x14], title[0x15]);
+        return;
+    }
+    InterlockedOr((volatile LONG*)(g_eng.main + kTitleFlagsRva), 1L << kTitleSkipBit);
+    logf("skip intro: the CAPCOM, HEXA DRIVE and CRIWARE logos are skipped (the title's own "
+         "skip, main+%X bit %ld)", kTitleFlagsRva, (long)kTitleSkipBit);
+}
+
+// The loading screens' open and done bytes, for fast loading: the screen's
+// loop (main+437360) leaves when both are set, `cmp byte ptr [B31981], 0` at
+// main+437428 and `cmp byte ptr [B31980], 0` at main+437431. And the area
+// change's bit, 15 of main+B6B2AC: set by the change's setup (`mov edx,
+// [B6B2AC]` ... `bts ecx, 0xF` at main+4896D0), cleared by the area loader
+// once it is done (the same with `btr` at main+494A30). The file manager's
+// own NOW LOADING screen (main+1AFB9F) only opens while it is clear. The
+// loading screen's game is bit 18 of main+B217C4, as the screen's "may it
+// close" (main+437130) reads it: `mov eax, [B217C4]; shr eax, 0x12; test
+// al, 1` at main+43714E. The boot's screen is bit 4 of main+B6B2B0: the boot
+// load (main+4B52C0) sets it (`or ecx, 0x10` at main+4B52E0) and then opens
+// the screen, whose task takes it as its type 4 and clears it on leaving
+// (`and ecx, 0xFFFFFFEF` at main+437490); nothing else sets it.
+static const uint32_t kLoadOpenRva = 0xB31980, kLoadDoneRva = 0xB31981;
+static const uint32_t kAreaChangeRva = 0xB6B2AC, kLoadGameRva = 0xB217C4;
+static const uint32_t kLoadKindRva = 0xB6B2B0;
+
+// `mov edx, dword ptr [rip+X]; mov ecx, edx; <op...>` at rva, X = rva32
+static bool flagOpAt(const uint8_t* main, uint32_t rva, uint32_t rva32, const char* op,
+                     size_t opLen) {
+    const uint8_t* p = main + rva;
+    int32_t d;
+    memcpy(&d, p + 2, 4);
+    return p[0] == 0x8B && p[1] == 0x15 && (int64_t)rva + 6 + d == (int64_t)rva32 &&
+           p[6] == 0x8B && p[7] == 0xCA && !memcmp(p + 8, op, opLen);
+}
+
+// `mov edx, dword ptr [rip+X]; mov ecx, edx; <op> ecx, 0xF` at rva, X = rva32
+static bool areaChangeBitAt(const uint8_t* main, uint32_t rva, uint8_t op, uint32_t rva32) {
+    const uint8_t* p = main + rva;
+    int32_t d;
+    memcpy(&d, p + 2, 4);
+    return p[0] == 0x8B && p[1] == 0x15 && (int64_t)rva + 6 + d == (int64_t)rva32 &&
+           p[6] == 0x8B && p[7] == 0xCA && p[8] == 0x0F && p[9] == 0xBA && p[10] == op &&
+           p[11] == 0x0F;
+}
+
+static void installFastLoad() {
+    if (!g_eng.main) {
+        return;
+    }
+    const uint8_t* a = g_eng.main + 0x437428;
+    const uint8_t* b = g_eng.main + 0x437431;
+    const uint8_t* c = g_eng.main + 0x43714E;
+    int32_t da, db, dc;
+    memcpy(&da, a + 2, 4);
+    memcpy(&db, b + 2, 4);
+    memcpy(&dc, c + 2, 4);
+    if (a[0] != 0x80 || a[1] != 0x3D || a[6] != 0 || 0x437428 + 7 + da != (int64_t)kLoadDoneRva ||
+        b[0] != 0x80 || b[1] != 0x3D || b[6] != 0 || 0x437431 + 7 + db != (int64_t)kLoadOpenRva ||
+        c[0] != 0x8B || c[1] != 0x05 || 0x43714E + 6 + dc != (int64_t)kLoadGameRva ||
+        memcmp(c + 6, "\xC1\xE8\x12\xA8\x01", 5) ||
+        !areaChangeBitAt(g_eng.main, 0x4896D0, 0xE9, kAreaChangeRva) ||
+        !areaChangeBitAt(g_eng.main, 0x494A30, 0xF1, kAreaChangeRva) ||
+        !flagOpAt(g_eng.main, 0x4B52E0, kLoadKindRva, "\x83\xC9\x10", 3) ||
+        !flagOpAt(g_eng.main, 0x437490, kLoadKindRva, "\x83\xE1\xEF", 3)) {
+        logf("fast loading: the loading screen's loop is not as expected; off");
+        return;
+    }
+    g_loadDone = g_eng.main + kLoadDoneRva;
+    g_areaChange = (const volatile LONG*)(g_eng.main + kAreaChangeRva);
+    g_loadGame = (const volatile LONG*)(g_eng.main + kLoadGameRva);
+    g_loadKind = (const volatile LONG*)(g_eng.main + kLoadKindRva);
+    g_loadOpen = g_eng.main + kLoadOpenRva;  // last: fastLoadFrame tests it first
+    InterlockedExchange(&g_fastLoad, g_cfg.fastLoading ? 1 : 0);
+    logf("fast loading: %s", g_cfg.fastLoading
+                                 ? "on (the boot's and an area change's loading screens run as "
+                                   "fast as frames can be made, one shown per slot; at 60 and "
+                                   "120)"
+                                 : "off (FastLoading=0: loading screens at the frame rate)");
+}
+
+// ---------------------------------------------------------------------------
+// The top resolution (NativeResolution)
+//
+// The 3D scene renders at one of ten sizes, hx::Size {w, h} at main+7E7020,
+// built by main.dll's static initializer main+12BBE0: 640x480, 800x600,
+// 1024x768, 1280x720, 1360x768, 1366x768, 1600x900, 1920x1080, 2560x1440 and
+// 3840x2160 (okami_cnf.ini's WindowSize is the index). In borderless and
+// fullscreen, WindowControl::setResolution (main+164710) takes the largest
+// entry that fits the monitor (main+1639A0, from index 9 down) and makes the
+// render targets that size (resizeRenderBuffers, main+164360); the back
+// buffer stays at the monitor's size and the scene is stretched to it. So on
+// a monitor larger than 4K the scene is 4K. NativeResolution puts the
+// monitor's own size (the largest 16:9 that fits it) at index 9 when that is
+// larger than 3840x2160: the game's highest resolution then renders at it.
+// The entry is data, read whenever the game applies a resolution; the
+// install runs first of all, ahead of the game's first one. If the game has
+// already applied index 9, the install asks for it again through
+// requestResolution's two fields (main+1642C0: +28 = the index, +20 = 1),
+// which WindowControl::update applies on the game's own thread.
+// ---------------------------------------------------------------------------
+static const uint32_t kResTableRva = 0x7E7020;           // 10 x {int w, int h}
+static const uint32_t kWindowControlRva = 0x7E6B70;      // the singleton's object
+static const uint32_t kWindowControlGuardRva = 0x7E6BB0; // its thread-safe static's guard
+static const int32_t kResTableStock[10][2] = {{640, 480},   {800, 600},   {1024, 768},
+                                              {1280, 720},  {1360, 768},  {1366, 768},
+                                              {1600, 900},  {1920, 1080}, {2560, 1440},
+                                              {3840, 2160}};
+static int32_t g_nativeRes[2] = {0, 0};  // the size put at index 9; 0 = none
+
+// The largest 16:9 size within a monitor of W x H, the width a multiple of 16
+// (so the height is a whole 9/16 of it).
+static void nativeSizeFor(int32_t W, int32_t H, int32_t* w, int32_t* h) {
+    int64_t ww = W;
+    if (ww * 9 > (int64_t)H * 16) {
+        ww = (int64_t)H * 16 / 9;
+    }
+    ww &= ~(int64_t)15;
+    *w = (int32_t)ww;
+    *h = (int32_t)(ww / 16 * 9);
+}
+
+// The code the change relies on: the pickers start at index 9's entry
+// (`mov ebx, 9; lea rax|rcx, [main+7E7068]` at main+163A2C and +163BA6),
+// requestResolution is `mov byte [rcx+20], 1; mov [rcx+28], edx; ret`,
+// getResolutionId (main+1462A0) `mov eax, [rcx+C]; ret`, the singleton's
+// getter (main+152B80) tests the guard at main+7E6BB0 and returns the object
+// at main+7E6B70, index 9's label is message 0x2D2 (main+15C957), and the
+// message lookup is main+1C8A80 on the object at [main+79BEF8] (main+15D0B8).
+static bool nativeResolutionCodeOk(const uint8_t* m) {
+    auto ripTo = [m](uint32_t rva, uint32_t len, uint32_t dispOff, uint32_t want) {
+        int32_t d;
+        memcpy(&d, m + rva + dispOff, 4);
+        return (int64_t)rva + len + d == (int64_t)want;
+    };
+    return !memcmp(m + 0x163A2C, "\xBB\x09\x00\x00\x00\x48\x8D\x05", 8) &&
+           ripTo(0x163A31, 7, 3, kResTableRva + 9 * 8) &&
+           !memcmp(m + 0x163BA6, "\xBB\x09\x00\x00\x00\x48\x8D\x0D", 8) &&
+           ripTo(0x163BAB, 7, 3, kResTableRva + 9 * 8) &&
+           !memcmp(m + 0x1642C0, "\xC6\x41\x20\x01\x89\x51\x28\xC3", 8) &&
+           !memcmp(m + 0x1462A0, "\x8B\x41\x0C\xC3", 4) &&
+           !memcmp(m + 0x152BAA, "\x39\x05", 2) && ripTo(0x152BAA, 6, 2, kWindowControlGuardRva) &&
+           !memcmp(m + 0x152BC7, "\x48\x8D\x1D", 3) && ripTo(0x152BC7, 7, 3, kWindowControlRva) &&
+           !memcmp(m + 0x15C957, "\x41\xB8\xD2\x02\x00\x00", 6) &&
+           !memcmp(m + 0x15D0B8, "\x48\x8B\x0D", 3) && ripTo(0x15D0B8, 7, 3, 0x79BEF8) &&
+           !memcmp(m + 0x1C8A80,
+                   "\x44\x0F\xB7\xC2\x41\x8B\xC0\x41\x81\xE0\xFF\x0F\x00\x00\x48\xC1\xE8\x0C"
+                   "\x48\x8B\x0C\xC1\x42\x8B\x44\xC1\x04\x48\x03\xC1\xC3",
+                   31);
+}
+
+// The install for a display of W x H (the primary display's, or the
+// self-test's); true when it changed index 9.
+static bool installNativeResolutionFor(int32_t W, int32_t H) {
+    uint8_t* m = g_eng.main;
+    int32_t* table = (int32_t*)(m + kResTableRva);
+    bool stock = true;
+    for (int i = 0; i < 10; i++) {
+        stock &= table[2 * i] == kResTableStock[i][0] && table[2 * i + 1] == kResTableStock[i][1];
+    }
+    if (!stock || !nativeResolutionCodeOk(m)) {
+        logf("native resolution: the resolution table or its code is not as expected; the "
+             "resolutions stay as shipped");
+        return false;
+    }
+    int32_t w, h;
+    nativeSizeFor(W, H, &w, &h);
+    if (w <= 3840 || h <= 2160) {
+        logf("native resolution: the display (%dx%d) is not larger than 4K; the resolutions "
+             "stay as shipped", W, H);
+        return false;
+    }
+    // one aligned 8-byte store: a reader sees 3840x2160 or the new size
+    const uint64_t v = (uint64_t)(uint32_t)w | ((uint64_t)(uint32_t)h << 32);
+    if (!writeProtected(table + 18, &v, sizeof(v))) {
+        logf("native resolution: the table could not be written");
+        return false;
+    }
+    g_nativeRes[0] = w;
+    g_nativeRes[1] = h;
+    // MSVC's thread-safe static guard: 0 before the object is built, -1 while
+    // it is, then the epoch counter, which starts at INT_MIN, so a built
+    // object's guard is negative (0x80000008 in the running game)
+    const LONG guard = *(const volatile LONG*)(m + kWindowControlGuardRva);
+    uint8_t* wc = m + kWindowControlRva;
+    const bool applied = guard != 0 && guard != -1 && *(volatile int32_t*)(wc + 0xC) == 9;
+    if (applied) {
+        *(volatile int32_t*)(wc + 0x28) = 9;
+        MemoryBarrier();
+        *(volatile uint8_t*)(wc + 0x20) = 1;
+    }
+    logf("native resolution: the top resolution, 3840x2160, is now %dx%d for this %dx%d "
+         "display%s", w, h, W, H,
+         applied ? "; the game had applied it already and is asked to apply it again" : "");
+    return true;
+}
+
+static void installNativeResolution() {
+    if (!g_cfg.nativeResolution || !g_eng.main) {
+        return;
+    }
+    DEVMODEW dm;
+    memset(&dm, 0, sizeof(dm));
+    dm.dmSize = sizeof(dm);
+    if (!EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm)) {
+        logf("native resolution: the primary display's mode is unknown; the resolutions stay "
+             "as shipped");
+        return;
+    }
+    installNativeResolutionFor((int32_t)dm.dmPelsWidth, (int32_t)dm.dmPelsHeight);
+}
+
+// The device's render resolution (flower_kernel: M2Render_ -> getDevice ->
+// getRenderResolution, plain getters), for the log and the scene control.
+static bool renderResolution(int32_t out[2]) {
+    typedef void* (*M2RenderFn)();
+    typedef void* (*GetDeviceFn)(const void*);
+    typedef int32_t* (*GetSizeFn)(const void*, int32_t*);
+    static M2RenderFn m2r = nullptr;
+    static GetDeviceFn dev = nullptr;
+    static GetSizeFn res = nullptr;
+    if (!res) {
+        HMODULE fk = GetModuleHandleA("flower_kernel.dll");
+        if (!fk) {
+            return false;
+        }
+        m2r = (M2RenderFn)(void*)GetProcAddress(fk, "?M2Render_@m2@@YAPEAVRender@system@1@XZ");
+        dev = (GetDeviceFn)(void*)GetProcAddress(
+            fk, "?getDevice@Render@system@m2@@QEBAPEAVDevice@render@3@XZ");
+        res = (GetSizeFn)(void*)GetProcAddress(
+            fk, "?getRenderResolution@Device@render@m2@@QEBA?AUSize@hx@@XZ");
+        if (!m2r || !dev || !res) {
+            res = nullptr;
+            return false;
+        }
+    }
+    void* r = m2r();
+    void* d = r ? dev(r) : nullptr;
+    if (!d) {
+        return false;
+    }
+    out[0] = out[1] = 0;
+    res(d, out);
+    return out[0] > 0 && out[1] > 0;
+}
+
+// The top resolution's label. The option shows message 0x2C9 + its index
+// (main+15C890: `mov r8d, 0x2D2` at main+15C957 for index 9), fixed text such
+// as "3840 x 2160px". A message is 16-bit glyph codes ended by one whose high
+// byte is 0x80, the visible ones below 0x8000 and then control codes (each
+// label ends A301 8001; the digits are 000D + d, the space 0000, x 0048 and
+// p 0040), found through the message object at [main+79BEF8]: bank
+// id >> 12, then id & 0xFFF's offset at bank + 4 + 8 * (id & 0xFFF)
+// (main+1C8A80). The game rewrites its refresh rate's message (0x2DA) in
+// place the same way (main+15D030). The patch reads the ten labels against
+// their sizes to learn each character's glyph (each must always get the same
+// one), then writes "W x Hpx" over 0x2D2, from the watcher, whenever it finds
+// the shipped text there (a bank loaded again brings it back).
+static const uint32_t kMessagesRva = 0x79BEF8;
+static const uint16_t kResLabelMsg = 0x2C9;  // + the index
+static volatile LONG g_nativeLabels = 0;     // times 0x2D2 was written
+
+// message `id`'s glyph codes: `len` visible ones (below 0x8000), then control
+// codes up to the end code at `end`; false if the table is not there yet or
+// the message is longer than `cap`
+static bool messageGlyphs(const uint8_t* m, uint16_t id, uint16_t** out, int* len, int* end,
+                          int cap) {
+    uint8_t* const* obj = (uint8_t* const*)(m + kMessagesRva);
+    if (!readableRange(obj, 8) || !*obj || !readableRange(*obj + 8 * (id >> 12), 8)) {
+        return false;
+    }
+    uint8_t* bank = *(uint8_t* const*)(*obj + 8 * (id >> 12));
+    const size_t entry = 4 + 8 * (size_t)(id & 0xFFF);
+    if (!bank || !readableRange(bank + entry, 4)) {
+        return false;
+    }
+    uint16_t* g = (uint16_t*)(bank + *(const uint32_t*)(bank + entry));
+    if (!readableRange(g, 2 * (size_t)(cap + 1))) {
+        return false;
+    }
+    int visible = -1;
+    for (int i = 0; i <= cap; i++) {
+        if (visible < 0 && (g[i] & 0x8000)) {
+            visible = i;
+        }
+        if ((g[i] & 0xFF00) == 0x8000) {
+            *out = g;
+            *len = visible;
+            *end = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void nativeLabelPoll() {
+    const uint8_t* m = g_eng.main;
+    static int pass = 0;
+    if (!m || !g_nativeRes[0] || ++pass % 10) {  // once a second
+        return;
+    }
+    // the glyph of each of "0123456789 xp", from the ten shipped labels
+    static const char kChars[] = "0123456789 xp";
+    int32_t glyph[sizeof(kChars) - 1];
+    for (int32_t& v : glyph) {
+        v = -1;
+    }
+    uint16_t* top = nullptr;
+    int topLen = 0, topEnd = 0;
+    char text[32];
+    snprintf(text, sizeof(text), "%d x %dpx", g_nativeRes[0], g_nativeRes[1]);
+    const int newLen = (int)strlen(text);
+    for (int i = 0; i < 10; i++) {
+        uint16_t* g;
+        int n, e;
+        if (!messageGlyphs(m, (uint16_t)(kResLabelMsg + i), &g, &n, &e, 24)) {
+            return;  // not loaded yet
+        }
+        char want[32];
+        snprintf(want, sizeof(want), "%d x %dpx", kResTableStock[i][0], kResTableStock[i][1]);
+        if (i == 9) {
+            top = g;
+            topLen = n;
+            topEnd = e;
+            // already ours: nothing to do
+            if (n == newLen) {
+                bool ours = true;
+                for (int k = 0; k < n && ours; k++) {
+                    const char* c = strchr(kChars, text[k]);
+                    ours = c && glyph[c - kChars] == g[k];
+                }
+                if (ours) {
+                    return;
+                }
+            }
+        }
+        if (n != (int)strlen(want)) {
+            static bool told = false;
+            if (!told) {
+                told = true;
+                logf("native resolution: the resolution labels are not \"W x Hpx\" (message "
+                     "0x%X has %d glyphs for \"%s\"); the top label stays", kResLabelMsg + i, n,
+                     want);
+            }
+            return;
+        }
+        for (int k = 0; k < n; k++) {
+            const char* c = strchr(kChars, want[k]);
+            if (!c) {
+                return;
+            }
+            int32_t& v = glyph[c - kChars];
+            if (v < 0) {
+                v = g[k];
+            } else if (v != g[k]) {
+                static bool told = false;
+                if (!told) {
+                    told = true;
+                    logf("native resolution: the labels give '%c' two glyphs; the top label "
+                         "stays", want[k]);
+                }
+                return;
+            }
+        }
+    }
+    // the new text from the learned glyphs, no longer than the old one
+    if (!top || newLen > topLen) {
+        return;
+    }
+    uint16_t out[32];
+    for (int k = 0; k < newLen; k++) {
+        const char* c = strchr(kChars, text[k]);
+        if (!c || glyph[c - kChars] < 0) {
+            return;
+        }
+        out[k] = (uint16_t)glyph[c - kChars];
+    }
+    // the new glyphs, then the label's own control codes and end code after them
+    for (int k = topLen; k <= topEnd; k++) {
+        out[newLen + k - topLen] = top[k];
+    }
+    for (int k = 0; k <= newLen + topEnd - topLen; k++) {
+        top[k] = out[k];
+    }
+    if (InterlockedIncrement(&g_nativeLabels) == 1) {
+        logf("native resolution: the top resolution's label (message 0x%X) reads \"%s\"",
+             kResLabelMsg + 9, text);
+    }
+}
+
+// From the watcher: a line whenever the render resolution changes.
+static void renderResolutionLog() {
+    static int32_t last[2] = {0, 0};
+    int32_t now[2];
+    if (!renderResolution(now) || (now[0] == last[0] && now[1] == last[1])) {
+        return;
+    }
+    logf("render resolution: %dx%d%s", now[0], now[1],
+         g_nativeRes[0] && now[0] == g_nativeRes[0] && now[1] == g_nativeRes[1]
+             ? " (the display's own, NativeResolution)"
+             : "");
+    last[0] = now[0];
+    last[1] = now[1];
+}
+
+// ---------------------------------------------------------------------------
+// The engine's device scan
+//
+// flower_kernel's ControllerManager starts a thread (its proc at
+// flower_kernel+21880, the loop at +27FE0) that asks DirectInput for every
+// attached device five times a second: IDirectInput8W::EnumDevices(0, every
+// class; DIEnumKbdCallback; a list; DIEDFL_ATTACHEDONLY), then it swaps its
+// two lists under a lock and sleeps OSYieldThread(200000). That is how a
+// controller plugged in or out mid-game is noticed. Each scan walks the
+// system's HID devices (SetupAPI and CfgMgr calls, a handle and requests to
+// each), through the Steam overlay's and ReShade's hooks: 29 ms of CPU on the
+// development PC, 12 to 17% of a core (2026-11-27). Its quit (Finalize)
+// clears the thread's run flag and waits for it, so a longer sleep would hold
+// the quit as long.
+//
+// flower_kernel takes DirectInput8Create from this DLL, so with FixDeviceScan
+// the IDirectInput8W it gets is a wrapper: every method goes to the real
+// object but EnumDevices, which answers from the last real listing of the
+// same class and flags while that is current. A listing is current when it
+// began more than 2 s after the last device change Windows reported
+// (CM_Register_Notification: any device interface arriving or leaving; in
+// those 2 s, while DirectInput's own view settles, every scan lists afresh,
+// as shipped) and less than 5 s ago. A controller plugged in is still seen
+// within the engine's 200 ms, and the CPU goes to a listing every 5 s.
+// Without the notification (it failed to register) a listing holds 1 s.
+// The callback gets the DIDEVICEINSTANCEW records as DirectInput gave them,
+// in its order, and DIENUM_STOP ends the replay. tools/verify_device_scan.py
+// runs the rules on a fake DirectInput (OkamiDeviceScanSelfTest).
+// FixDeviceScan=0 (and Passthrough) hands the game the real object; the
+// scene control's `devscan stock|cached` switches live.
+// ---------------------------------------------------------------------------
+static const GUID kIidUnknownCom = {0x00000000, 0x0000, 0x0000,
+                                    {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+static const GUID kIidDirectInput8W = {0xBF798031, 0x483A, 0x4DA2,
+                                       {0xAA, 0x99, 0x5D, 0x64, 0xED, 0x36, 0x97, 0x00}};
+typedef BOOL(CALLBACK* DevEnumCallback)(const void* instance, void* ref);  // DIENUMDEVICESCALLBACKW
+struct DevScanObj;
+struct DevScanVtbl {  // IDirectInput8W's methods, in its order
+    HRESULT(STDMETHODCALLTYPE* QueryInterface)(DevScanObj*, REFIID, void**);
+    ULONG(STDMETHODCALLTYPE* AddRef)(DevScanObj*);
+    ULONG(STDMETHODCALLTYPE* Release)(DevScanObj*);
+    HRESULT(STDMETHODCALLTYPE* CreateDevice)(DevScanObj*, REFGUID, void**, IUnknown*);
+    HRESULT(STDMETHODCALLTYPE* EnumDevices)(DevScanObj*, DWORD, DevEnumCallback, void*, DWORD);
+    HRESULT(STDMETHODCALLTYPE* GetDeviceStatus)(DevScanObj*, REFGUID);
+    HRESULT(STDMETHODCALLTYPE* RunControlPanel)(DevScanObj*, HWND, DWORD);
+    HRESULT(STDMETHODCALLTYPE* Initialize)(DevScanObj*, HINSTANCE, DWORD);
+    HRESULT(STDMETHODCALLTYPE* FindDevice)(DevScanObj*, REFGUID, LPCWSTR, GUID*);
+    HRESULT(STDMETHODCALLTYPE* EnumDevicesBySemantics)(DevScanObj*, LPCWSTR, void*, void*,
+                                                       void*, DWORD);
+    HRESULT(STDMETHODCALLTYPE* ConfigureDevices)(DevScanObj*, void*, void*, DWORD, void*);
+};
+// The wrapper, laid out as a COM object. `real` is DirectInput's object, read
+// only through its vtable (its first field), which has the same shape.
+struct DevScanObj {
+    const DevScanVtbl* vtbl;
+    volatile LONG ref;
+    DevScanObj* real;
+};
+
+struct DevListing {
+    DWORD type = 0, flags = 0;
+    LONGLONG at = 0;              // QPC when the real listing began; 0 = none
+    std::vector<uint8_t> bytes;   // the DIDEVICEINSTANCEW records, as DirectInput gave them
+    std::vector<uint32_t> offs;   // where each starts
+};
+static const int kDevSettleMs = 2000;     // after a change, every scan lists this long
+static const int kDevMaxAgeMs = 5000;     // a listing's longest life
+static const int kDevBlindAgeMs = 1000;   // ... without the change notification
+static DevListing g_devListings[4];
+static SRWLOCK g_devLock = SRWLOCK_INIT;
+static volatile LONGLONG g_devChangeAt = 0;  // QPC of the last device change reported (0: none)
+static volatile LONG g_devChanges = 0;
+static volatile LONG g_devNotified = 0;      // the change notification is registered
+static volatile LONG g_devScanMuted = 0;     // the scene control's `devscan stock`
+static volatile LONG g_devScanWraps = 0, g_devScanCalls = 0, g_devScanLists = 0;
+static volatile LONG g_devScanItems = 0;     // devices in the last real listing
+
+// The rule: a listing that began at `at` answers at `now` (QPC ticks at
+// `freq`) if it began more than the settle time after the last change and
+// less than its longest life ago.
+static bool devListingCurrent(LONGLONG at, LONGLONG now, LONGLONG changeAt, bool notified,
+                              LONGLONG freq) {
+    if (!at) {
+        return false;
+    }
+    if (changeAt && at <= changeAt + freq * kDevSettleMs / 1000) {
+        return false;
+    }
+    return now - at < freq * (notified ? kDevMaxAgeMs : kDevBlindAgeMs) / 1000;
+}
+
+struct DevCollect {
+    std::vector<uint8_t>* bytes;
+    std::vector<uint32_t>* offs;
+};
+
+static BOOL CALLBACK devCollect(const void* instance, void* ctx) {
+    DevCollect* c = (DevCollect*)ctx;
+    const DWORD size = instance ? *(const DWORD*)instance : 0;
+    if (size >= sizeof(DWORD) && size <= 4096) {
+        const uint8_t* p = (const uint8_t*)instance;
+        c->offs->push_back((uint32_t)c->bytes->size());
+        c->bytes->insert(c->bytes->end(), p, p + size);
+    }
+    return TRUE;  // DIENUM_CONTINUE: the listing is always whole
+}
+
+// EnumDevices on the wrapper, at `now`. ignoreChanges is the self-test's
+// broken rule (a listing outlives a device change).
+static HRESULT devScanEnum(DevScanObj* w, DWORD type, DevEnumCallback cb, void* ref, DWORD flags,
+                           LONGLONG now, LONGLONG freq, bool ignoreChanges) {
+    if (!cb || g_devScanMuted) {
+        return w->real->vtbl->EnumDevices(w->real, type, cb, ref, flags);
+    }
+    InterlockedIncrement(&g_devScanCalls);
+    const LONGLONG changeAt = ignoreChanges ? 0 : g_devChangeAt;
+    const bool notified = g_devNotified != 0;
+    std::vector<uint8_t> bytes;
+    std::vector<uint32_t> offs;
+    bool have = false;
+    AcquireSRWLockShared(&g_devLock);
+    for (const DevListing& l : g_devListings) {
+        if (l.at && l.type == type && l.flags == flags) {
+            if (devListingCurrent(l.at, now, changeAt, notified, freq)) {
+                bytes = l.bytes;
+                offs = l.offs;
+                have = true;
+            }
+            break;
+        }
+    }
+    ReleaseSRWLockShared(&g_devLock);
+    if (!have) {
+        DevCollect c = {&bytes, &offs};
+        const HRESULT hr = w->real->vtbl->EnumDevices(w->real, type, devCollect, &c, flags);
+        if (FAILED(hr)) {
+            return hr;
+        }
+        InterlockedIncrement(&g_devScanLists);
+        const LONG was = InterlockedExchange(&g_devScanItems, (LONG)offs.size());
+        if (was && was != (LONG)offs.size()) {
+            logf("device scan: DirectInput lists %ld devices (was %ld)", (long)offs.size(),
+                 (long)was);
+        }
+        AcquireSRWLockExclusive(&g_devLock);
+        DevListing* slot = nullptr;  // this key's, else a free one, else the oldest
+        for (DevListing& l : g_devListings) {
+            if (l.at && l.type == type && l.flags == flags) {
+                slot = &l;
+                break;
+            }
+        }
+        for (DevListing& l : g_devListings) {
+            if (!slot && !l.at) {
+                slot = &l;
+            }
+        }
+        if (!slot) {
+            slot = &g_devListings[0];
+            for (DevListing& l : g_devListings) {
+                if (l.at < slot->at) {
+                    slot = &l;
+                }
+            }
+        }
+        if (!slot->at || slot->type != type || slot->flags != flags || now >= slot->at) {
+            slot->type = type;  // keep a newer listing another thread stored meanwhile
+            slot->flags = flags;
+            slot->at = now;
+            slot->bytes = bytes;
+            slot->offs = offs;
+        }
+        ReleaseSRWLockExclusive(&g_devLock);
+    }
+    for (uint32_t o : offs) {
+        if (!cb(bytes.data() + o, ref)) {
+            break;  // DIENUM_STOP
+        }
+    }
+    return S_OK;  // DI_OK
+}
+
+static HRESULT STDMETHODCALLTYPE devQueryInterface(DevScanObj* w, REFIID riid, void** ppv) {
+    if (!ppv) {
+        return E_POINTER;
+    }
+    if (IsEqualGUID(riid, kIidUnknownCom) || IsEqualGUID(riid, kIidDirectInput8W)) {
+        InterlockedIncrement(&w->ref);
+        *ppv = w;
+        return S_OK;
+    }
+    return w->real->vtbl->QueryInterface(w->real, riid, ppv);
+}
+static ULONG STDMETHODCALLTYPE devAddRef(DevScanObj* w) {
+    return (ULONG)InterlockedIncrement(&w->ref);
+}
+static ULONG STDMETHODCALLTYPE devRelease(DevScanObj* w) {
+    const LONG n = InterlockedDecrement(&w->ref);
+    if (n == 0) {
+        w->real->vtbl->Release(w->real);
+        HeapFree(GetProcessHeap(), 0, w);
+    }
+    return (ULONG)n;
+}
+static HRESULT STDMETHODCALLTYPE devCreateDevice(DevScanObj* w, REFGUID g, void** dev,
+                                                 IUnknown* outer) {
+    return w->real->vtbl->CreateDevice(w->real, g, dev, outer);
+}
+static HRESULT STDMETHODCALLTYPE devEnumDevices(DevScanObj* w, DWORD type, DevEnumCallback cb,
+                                                void* ref, DWORD flags) {
+    return devScanEnum(w, type, cb, ref, flags, qpc(), g_qpcFreq, false);
+}
+static HRESULT STDMETHODCALLTYPE devGetDeviceStatus(DevScanObj* w, REFGUID g) {
+    return w->real->vtbl->GetDeviceStatus(w->real, g);
+}
+static HRESULT STDMETHODCALLTYPE devRunControlPanel(DevScanObj* w, HWND h, DWORD f) {
+    return w->real->vtbl->RunControlPanel(w->real, h, f);
+}
+static HRESULT STDMETHODCALLTYPE devInitialize(DevScanObj* w, HINSTANCE h, DWORD v) {
+    return w->real->vtbl->Initialize(w->real, h, v);
+}
+static HRESULT STDMETHODCALLTYPE devFindDevice(DevScanObj* w, REFGUID g, LPCWSTR name,
+                                               GUID* out) {
+    return w->real->vtbl->FindDevice(w->real, g, name, out);
+}
+static HRESULT STDMETHODCALLTYPE devEnumDevicesBySemantics(DevScanObj* w, LPCWSTR user,
+                                                           void* format, void* cb, void* ref,
+                                                           DWORD flags) {
+    return w->real->vtbl->EnumDevicesBySemantics(w->real, user, format, cb, ref, flags);
+}
+static HRESULT STDMETHODCALLTYPE devConfigureDevices(DevScanObj* w, void* cb, void* params,
+                                                     DWORD flags, void* ref) {
+    return w->real->vtbl->ConfigureDevices(w->real, cb, params, flags, ref);
+}
+static const DevScanVtbl kDevScanVtbl = {
+    devQueryInterface, devAddRef,          devRelease,    devCreateDevice,
+    devEnumDevices,    devGetDeviceStatus, devRunControlPanel, devInitialize,
+    devFindDevice,     devEnumDevicesBySemantics, devConfigureDevices,
+};
+
+// CM_Register_Notification (cfgmgr32, Windows 8 on), taken at run time.
+struct CmNotifyFilter {  // CM_NOTIFY_FILTER
+    DWORD cbSize, flags, filterType, reserved;
+    union {
+        GUID classGuid;
+        HANDLE target;
+        WCHAR instanceId[200];
+    } u;
+};
+static_assert(sizeof(CmNotifyFilter) == 416, "CM_NOTIFY_FILTER is 416 bytes on x64");
+typedef DWORD(CALLBACK* CmNotifyCallback)(void*, void*, DWORD, void*, DWORD);
+typedef DWORD(WINAPI* CmRegisterNotificationFn)(CmNotifyFilter*, void*, CmNotifyCallback, void**);
+
+static DWORD CALLBACK devChanged(void*, void*, DWORD action, void*, DWORD) {
+    if (action <= 1) {  // CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL, ...REMOVAL
+        const LONGLONG now = qpc();
+        const LONGLONG last = InterlockedExchange64(&g_devChangeAt, now);
+        const LONG n = InterlockedIncrement(&g_devChanges);
+        if (!last || now - last > g_qpcFreq) {  // a burst is one line
+            logf("device scan: Windows reports a device %s (%ld so far); every scan lists "
+                 "for 2 s", action == 0 ? "added" : "removed", (long)n);
+        }
+    }
+    return ERROR_SUCCESS;
+}
+
+static void devNotifyStart() {
+    static volatile LONG started = 0;
+    if (InterlockedExchange(&started, 1)) {
+        return;
+    }
+    const HMODULE cm = LoadLibraryA("cfgmgr32.dll");
+    const CmRegisterNotificationFn reg =
+        cm ? (CmRegisterNotificationFn)GetProcAddress(cm, "CM_Register_Notification") : nullptr;
+    CmNotifyFilter f = {};
+    f.cbSize = sizeof(f);
+    f.flags = 1;       // CM_NOTIFY_FILTER_FLAG_ALL_INTERFACE_CLASSES
+    f.filterType = 0;  // CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE
+    void* handle = nullptr;
+    const DWORD cr = reg ? reg(&f, nullptr, devChanged, &handle) : 0xFFFFFFFFu;
+    if (cr == 0) {
+        InterlockedExchange(&g_devNotified, 1);
+    }
+    logf("device scan: the engine's DirectInput scans are answered from a list, re-listed %s",
+         cr == 0 ? "2 s after a device is added or removed and every 5 s"
+                 : "every 1 s (no device change notification)");
+    if (cr) {
+        logf("device scan: CM_Register_Notification %s (%lu)",
+             reg ? "failed" : "is missing", (unsigned long)cr);
+    }
+}
+
+// From DirectInput8Create: the wrapper around DirectInput's object, or null.
+static void* devScanWrap(void* real) {
+    DevScanObj* w = (DevScanObj*)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(DevScanObj));
+    if (!w) {
+        return nullptr;
+    }
+    w->vtbl = &kDevScanVtbl;
+    w->ref = 1;  // the caller's reference; the real one's is now the wrapper's
+    w->real = (DevScanObj*)real;
+    InterlockedIncrement(&g_devScanWraps);
+    return w;
+}
+
+// Offline, for tools/verify_device_scan.py: the wrapper over a fake
+// DirectInput (three devices, then four) on a simulated clock in ms, one
+// line per case: `case NAME lists L items A,B,.. hr 0xH`. ignoreChanges is
+// the broken rule (--break changes).
+struct DevFake {
+    const DevScanVtbl* vtbl;
+    LONG ref;
+    LONG lists;  // its EnumDevices calls
+    int count;   // devices listed
+    int fail;    // EnumDevices fails
+};
+static HRESULT STDMETHODCALLTYPE devFakeQuery(DevScanObj*, REFIID, void** ppv) {
+    *ppv = nullptr;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE devFakeAddRef(DevScanObj* o) {
+    return (ULONG)++((DevFake*)o)->ref;
+}
+static ULONG STDMETHODCALLTYPE devFakeRelease(DevScanObj* o) {
+    return (ULONG)--((DevFake*)o)->ref;
+}
+static HRESULT STDMETHODCALLTYPE devFakeEnum(DevScanObj* o, DWORD, DevEnumCallback cb, void* ref,
+                                             DWORD) {
+    DevFake* f = (DevFake*)o;
+    f->lists++;
+    if (f->fail) {
+        return E_FAIL;
+    }
+    for (int i = 0; i < f->count; i++) {
+        uint8_t rec[1100] = {};  // sizeof(DIDEVICEINSTANCEW)
+        const DWORD size = sizeof(rec);
+        const DWORD id = (DWORD)(i + 1);
+        memcpy(rec, &size, 4);
+        memcpy(rec + 4, &id, 4);  // guidInstance.Data1
+        if (!cb(rec, ref)) {
+            break;
+        }
+    }
+    return S_OK;
+}
+
+struct DevSeen {
+    std::vector<DWORD> ids;
+    int stopAfter;  // 0 = never
+};
+static BOOL CALLBACK devSeenCallback(const void* instance, void* ref) {
+    DevSeen* s = (DevSeen*)ref;
+    DWORD id;
+    memcpy(&id, (const uint8_t*)instance + 4, 4);
+    s->ids.push_back(id);
+    return s->stopAfter && (int)s->ids.size() >= s->stopAfter ? FALSE : TRUE;
+}
+
+extern "C" __declspec(dllexport) int OkamiDeviceScanSelfTest(const char* outPath,
+                                                             int ignoreChanges) {
+    FILE* out = fopen(outPath, "w");
+    if (!out) {
+        return 1;
+    }
+    DevScanVtbl fv = {};  // the methods the wrapper calls here; the rest stay null
+    fv.QueryInterface = devFakeQuery;
+    fv.AddRef = devFakeAddRef;
+    fv.Release = devFakeRelease;
+    fv.EnumDevices = devFakeEnum;
+    DevFake fake = {&fv, 1, 0, 3, 0};
+    for (DevListing& l : g_devListings) {
+        l = DevListing();
+    }
+    g_devChangeAt = 0;
+    g_devNotified = 1;
+    g_devScanMuted = 0;
+    DevScanObj* w = (DevScanObj*)devScanWrap(&fake);
+    const LONGLONG f = 1000;  // the clock in ms
+    auto call = [&](const char* name, LONGLONG t, DWORD flags, int stopAfter) {
+        DevSeen s;
+        s.stopAfter = stopAfter;
+        const HRESULT hr = devScanEnum(w, 0, devSeenCallback, &s, flags, t, f, ignoreChanges != 0);
+        fprintf(out, "case %s lists %ld items ", name, (long)fake.lists);
+        for (size_t i = 0; i < s.ids.size(); i++) {
+            fprintf(out, "%s%lu", i ? "," : "", (unsigned long)s.ids[i]);
+        }
+        fprintf(out, "%s hr 0x%08lX\n", s.ids.empty() ? "-" : "", (unsigned long)hr);
+    };
+    call("first", 1000, 1, 0);
+    call("replay", 2000, 1, 0);
+    call("age_in", 5999, 1, 0);
+    call("age_out", 6001, 1, 0);
+    g_devChangeAt = 7000;
+    call("change_a", 7200, 1, 0);
+    call("change_b", 8000, 1, 0);
+    call("change_c", 9000, 1, 0);
+    call("settled", 9100, 1, 0);
+    call("settled_replay", 9300, 1, 0);
+    fake.count = 4;
+    g_devChangeAt = 10000;
+    call("added", 10100, 1, 0);
+    call("added_settled", 12500, 1, 0);
+    call("added_replay", 13000, 1, 0);
+    call("stop", 13100, 1, 1);
+    call("flags", 13200, 0x101, 0);
+    call("flags_back", 13300, 1, 0);
+    fake.fail = 1;
+    call("fail", 13400, 0x10, 0);
+    call("fail_again", 13500, 0x10, 0);
+    fake.fail = 0;
+    g_devNotified = 0;
+    call("blind", 20000, 1, 0);
+    call("blind_in", 20900, 1, 0);
+    call("blind_out", 21100, 1, 0);
+    g_devNotified = 1;
+    g_devScanMuted = 1;
+    call("stock_a", 21200, 1, 0);
+    call("stock_b", 21300, 1, 0);
+    g_devScanMuted = 0;
+    // COM: the wrapper answers for itself and holds one reference to the real
+    void* p = nullptr;
+    const HRESULT q1 = w->vtbl->QueryInterface(w, kIidDirectInput8W, &p);
+    const HRESULT q2 = w->vtbl->QueryInterface(w, kIidUnknownCom, &p);
+    const ULONG r1 = w->vtbl->Release(w);
+    const ULONG r2 = w->vtbl->Release(w);
+    const LONG realBefore = fake.ref;
+    const ULONG r3 = w->vtbl->Release(w);  // the last: the real one goes too
+    fprintf(out, "com qi8w 0x%08lX qiunk 0x%08lX same %d releases %lu %lu %lu real %ld -> %ld\n",
+            (unsigned long)q1, (unsigned long)q2, p == (void*)w ? 1 : 0, (unsigned long)r1,
+            (unsigned long)r2, (unsigned long)r3, (long)realBefore, (long)fake.ref);
+    fclose(out);
+    for (DevListing& l : g_devListings) {
+        l = DevListing();
+    }
+    g_devChangeAt = 0;
+    g_devNotified = 0;
+    return 0;
 }
 
 static bool g_speedFixTried = false;
@@ -8557,9 +10726,10 @@ static uint32_t g_scriptTotalMs = 0;
 // A malformed step anywhere discards the whole custom script, steps already
 // parsed included, and the built-in one runs instead -- with its own length,
 // which is what the rest of the run is sized from.
-static void harnessLoadScript() {
-    char ini[MAX_PATH];
-    snprintf(ini, sizeof(ini), "%sokami.ini", g_baseDir);
+// The script from `ini`: in the game the config's own (configIniIn). Until
+// 2026-11-27 it was always okami.ini, so a script in okami_hackfix.ini was
+// ignored and the built-in one ran.
+static void harnessLoadScript(const char* ini) {
     g_scriptN = 0;
     g_scriptCustom = false;
     for (int i = 1; i <= HARNESS_STEPS_MAX; i++) {
@@ -8633,13 +10803,16 @@ static void harnessLoadScript() {
 }
 
 // Offline self-test, driven by tools/verify_harness_script.py: loads the
-// script from <dir>\okami.ini exactly as F3 does and writes what it chose to
+// script from <dir>'s config ini (okami_hackfix.ini, else okami.ini: the
+// game's rule) exactly as F3 does and writes what it chose to
 // <outDir>\script.txt -- the source, the step count and total length, then one
 // line per step.
 extern "C" __declspec(dllexport) int OkamiHarnessScriptSelfTest(const char* dir,
                                                                const char* outDir) {
-    snprintf(g_baseDir, sizeof(g_baseDir), "%s\\", dir);
-    harnessLoadScript();
+    char base[MAX_PATH], ini[MAX_PATH];
+    snprintf(base, sizeof(base), "%s\\", dir);
+    configIniIn(base, ini, sizeof(ini));
+    harnessLoadScript(ini);
     char path[MAX_PATH];
     snprintf(path, sizeof(path), "%s\\script.txt", outDir);
     FILE* f = fopen(path, "w");
@@ -9061,7 +11234,7 @@ static bool installHarnessHook() {
         return false;
     }
     g_harnessHooked = true;
-    harnessLoadScript();
+    harnessLoadScript(g_cfg.iniPath);
     harnessLoad();
     logf("harness: player update hooked at main+%X (press %s to run the input script)",
          kHarnessHookRva, g_cfg.harnessName);
@@ -10006,20 +12179,35 @@ struct LoadingWatch {
     uint32_t dotFc;          // the frame counter at the last dot
     double dotSum, wrapSum, dotTicks;
     int dotN, wrapN;
+    const void* obj;     // the screen's object (its first update's this)
+    const void* caller;  // where that update was called from
+    uint32_t states;     // the +68 states seen, one bit each (0..31)
+    int objects;         // other objects updated during the same screen
+    LONG fast0, skipped0;  // g_fastLoadFrames and g_fastLoadSkipped at its first update
 };
 static LoadingWatch g_lw = {};
 static SRWLOCK g_lwLock = SRWLOCK_INIT;
 
-// One update's fields at time `now` (qpc) and frame counter `fc`.
-static void loadingSample(const uint8_t* p, LONGLONG now, uint32_t fc) {
+// One update's fields at time `now` (qpc) and frame counter `fc`; `caller`
+// is the update's return address, when known.
+static void loadingSample(const uint8_t* p, LONGLONG now, uint32_t fc,
+                          const void* caller = nullptr) {
     float phase = *(const volatile float*)(p + 0x6C);
     int dots = *(const volatile int*)(p + 0x70);
+    const uint32_t state = *(const volatile uint32_t*)(p + 0x68);
     AcquireSRWLockExclusive(&g_lwLock);
     LoadingWatch& w = g_lw;
     if (!w.lastSeen) {
         w = LoadingWatch{};  // a new screen: nothing to time against yet
         w.startedAt = now;
+        w.obj = p;
+        w.caller = caller;
+        w.fast0 = g_fastLoadFrames;
+        w.skipped0 = g_fastLoadSkipped;
     } else {
+        if (p != w.obj) {
+            w.objects++;
+        }
         // any change of the count is one firing of the gate, 7 -> 0 included;
         // the first one only starts the clock
         if (dots != w.dots) {
@@ -10042,15 +12230,77 @@ static void loadingSample(const uint8_t* p, LONGLONG now, uint32_t fc) {
     }
     w.phase = phase;
     w.dots = dots;
+    w.states |= 1u << (state & 31);
     w.lastSeen = now;
     w.updates++;
     ReleaseSRWLockExclusive(&g_lwLock);
 }
 
+// While fast loading makes frames faster than the rate, the screen's update
+// (its sign, its fade, its paws: all a step per update) runs once per slot,
+// on the slot's cadence, and the frames between draw it as it is.
+static LONGLONG g_loadingUpdatedAt = 0;  // qpc of the last update run fast, 0 = none
+
+// The paws (the "dots", +70) step once per 10 stock ticks: H(10,0) at
+// 4003E0 reads 0 on the first tick of such a stock tick, and world_anims.h's
+// count at 40059A takes the step on that tick only. Once a slot, an update
+// would meet that one tick of the fast frames by chance, so while they run
+// the hook keeps the count: update k is tick k of a clock at the rate, from
+// the frame clock's S and phase when they started, and the count steps where
+// that clock's stock tick starts on 0 mod 10, back to 0 after 7 as 4003D0
+// does (the qword store: the count and +74). Only with the frame clock in,
+// and in the states with paws (0 and 1, 400370 -> 4003D0; the boot's, 4, has
+// none); the loading screen's game, which uses +74, never runs fast.
+struct FastPaws {
+    bool on;
+    uint32_t s0, r0, n, k;  // S and the tick within its stock tick at the start; ticks per step
+    int paws;
+};
+static FastPaws g_fastPaws = {};
+
+// The count after update k (then k + 1), and whether 4003D0's wrap ran
+// (its qword store of 0 at +70 clears +74 as well).
+static int fastPawsNext(FastPaws& f, bool* wrapped) {
+    const uint32_t t = f.r0 + f.k++;
+    *wrapped = false;
+    if (t % f.n == 0 && (f.s0 + t / f.n) % 10 == 0 && ++f.paws > 7) {
+        f.paws = 0;
+        *wrapped = true;
+    }
+    return f.paws;
+}
+
 static void loadingUpdateHook(void* self) {
-    g_loadingUpdateOrig(self);
-    loadingSample((const uint8_t*)self, qpc(),
-                  g_eng.frameCounter ? *(volatile uint32_t*)g_eng.frameCounter : 0);
+    const void* caller = __builtin_return_address(0);
+    uint8_t* p = (uint8_t*)self;
+    if (g_fastLoadNow) {
+        if (!slotDue(g_loadingUpdatedAt, qpc(), fastLoadSlot())) {
+            return;
+        }
+        const uint32_t* slots = (const uint32_t*)g_fcPage;
+        const uint32_t state = *(const volatile uint32_t*)(p + 0x68);
+        if (!g_fastPaws.on && state <= 1 && g_fcHooked && slots && g_fcs.sN &&
+            g_eng.frameCounter) {
+            const uint32_t fc = *(volatile uint32_t*)g_eng.frameCounter;
+            g_fastPaws = {true, slots[0], (fc - g_fcs.sFc0) % g_fcs.sN, g_fcs.sN, 0,
+                          *(volatile int*)(p + 0x70)};
+        }
+        g_loadingUpdateOrig(self);
+        if (g_fastPaws.on) {
+            bool wrapped;
+            const int paws = fastPawsNext(g_fastPaws, &wrapped);
+            if (wrapped) {
+                *(volatile uint64_t*)(p + 0x70) = 0;
+            }
+            *(volatile int*)(p + 0x70) = paws;
+        }
+    } else {
+        g_loadingUpdatedAt = 0;
+        g_fastPaws.on = false;
+        g_loadingUpdateOrig(self);
+    }
+    loadingSample(p, qpc(), g_eng.frameCounter ? *(volatile uint32_t*)g_eng.frameCounter : 0,
+                  caller);
 }
 
 static void installLoadingWatch() {
@@ -10152,12 +12402,30 @@ static void pollLoadingWatch(LONGLONG now) {
                         : !g_phasePool.patched   ? "not installed"
                         : g_phaseFixMuted        ? "MUTED"
                                                  : "on";
+    // which object, updated from where, through which states (main+RVA when
+    // inside main.dll)
+    char who[128];
+    const uintptr_t mb = (uintptr_t)g_eng.main, o = (uintptr_t)w.obj, c = (uintptr_t)w.caller;
+    const uintptr_t span = mb ? nearImageSpan(g_eng.main) : 0;
+    snprintf(who, sizeof(who), "%s%llX from %s%llX, states 0x%X%s",
+             o - mb < span ? "main+" : "0x", (unsigned long long)(o - mb < span ? o - mb : o),
+             c - mb < span ? "main+" : "0x", (unsigned long long)(c - mb < span ? c - mb : c),
+             w.states, w.objects ? " (and other objects)" : "");
+    // fast loading's frames during the screen (an area change's, at 60 and 120)
+    char fast[96];
+    const LONG fastN = g_fastLoadFrames - w.fast0, skippedN = g_fastLoadSkipped - w.skipped0;
+    if (fastN > 0) {
+        snprintf(fast, sizeof(fast), "fast: %ld frames, %ld shown", (long)fastN,
+                 (long)(fastN - skippedN));
+    } else {
+        snprintf(fast, sizeof(fast), "fast: %s", g_fastLoad ? "not this screen" : "off");
+    }
     logf("loading screen: %.1f s, %u updates (%.1f/s) | dot every %s over %d, %.1f ticks "
-         "each | sign pulse %s over %d | fps=%d clocks=/%u steps=%s",
+         "each | sign pulse %s over %d | fps=%d clocks=/%u steps=%s | %s | object %s",
          secs, w.updates, secs > 0 ? w.updates / secs : 0.0, dot, w.dotN,
          w.dotN ? w.dotTicks / w.dotN : 0.0, sign, w.wrapN,
          g_fps60 ? (g_fpsImmsFast ? 120 : 60) : 30,
-         g_fcHooked && g_fcs.sN ? (unsigned)g_fcs.sN : 1u, steps);
+         g_fcHooked && g_fcs.sN ? (unsigned)g_fcs.sN : 1u, steps, fast, who);
 }
 
 // Offline self-test, driven by tools/verify_loading_watch.py without the game.
@@ -10195,6 +12463,15 @@ extern "C" __declspec(dllexport) int OkamiLoadingWatchSelfTest(const char* mainP
         fclose(rep);
         return 1;
     }
+    // the dots' step itself, `inc dword [rbx+70]` at 40059A, is world_anims.h's
+    // count (kind 7): in the fixed runs it is taken only on the ticks with
+    // fc & (n - 1) == 0, after the read's gate
+    bool pawCount = false;
+    for (const WorldSite& s : kWorldSites) {
+        pawCount |= s.site == 0x40059A && s.kind == 7;
+    }
+    fprintf(rep, "the dots' step 40059A: %s\n",
+            pawCount ? "world_anims.h's count, on fc & (n - 1) == 0" : "not paced");
     g_qpcFreq = 10000000;
     struct Case {
         const char* name;
@@ -10222,7 +12499,8 @@ extern "C" __declspec(dllexport) int OkamiLoadingWatchSelfTest(const char* mainP
             fc++;
             frameClockStep(fc, c.fixed ? c.n : 0u, c.fixed ? c.fps / 60u : 0u,
                            c.fixed ? 60u : c.fps, !c.fixed && c.fps == 30, slots);
-            if (slots[dotSlot] % 10 == 0 && ++dots > 7) {
+            if (slots[dotSlot] % 10 == 0 && (!c.fixed || !pawCount || (fc & (c.n - 1)) == 0) &&
+                ++dots > 7) {
                 dots = 0;
             }
             phase += step;
@@ -10267,6 +12545,419 @@ extern "C" __declspec(dllexport) int OkamiLoadingWatchSelfTest(const char* mainP
     return fails ? 1 : 0;
 }
 
+// Offline self-test of fast loading, driven by tools/verify_fast_load.py
+// without the game. On a mapped main.dll (nothing of it runs):
+//   * the install: its byte checks pass and it takes the four addresses;
+//   * fastLoadFrame over every combination of what it tests (the ask, the
+//     rate, the shim, open, done, bit 15, bit 18), with the flag words'
+//     other bits all clear and all set;
+//   * slotDue: frames every 1 ms let one through per slot, on the slots'
+//     cadence; frames slower than the slot all go through;
+//   * the paw clock against the screen's own step at the rate: the real
+//     frameClockStep's H(10,0) (4003E0's read) taken on fc & (n - 1) == 0 as
+//     world_anims.h's count at 40059A takes it, at 120 and at 60, after a
+//     rebase on every counter value mod 10n, started on every tick of the
+//     first 10n. That step must come every 10n ticks (S's stock ticks start
+//     where F1's gates count), and the paw clock must give its count on
+//     every tick after its start.
+// mode 0: as built; 1: the paw clock started without its phase (r0 = 0),
+// which must fail. report.txt: one line per check, then PASS or FAIL.
+extern "C" __declspec(dllexport) int OkamiFastLoadSelfTest(const char* mainPath,
+                                                           const char* outDir, int mode) {
+    char path[MAX_PATH];
+    snprintf(path, sizeof(path), "%s\\report.txt", outDir);
+    FILE* rep = fopen(path, "w");
+    if (!rep) {
+        return 2;
+    }
+    HMODULE m = LoadLibraryExA(mainPath, nullptr, DONT_RESOLVE_DLL_REFERENCES);
+    g_eng.main = (uint8_t*)m;
+    g_cfg.fastLoading = true;
+    if (m) {
+        installFastLoad();
+    }
+    const bool installed = m && g_loadOpen == g_eng.main + kLoadOpenRva &&
+                           g_loadDone == g_eng.main + kLoadDoneRva &&
+                           (const uint8_t*)g_areaChange == g_eng.main + kAreaChangeRva &&
+                           (const uint8_t*)g_loadGame == g_eng.main + kLoadGameRva &&
+                           (const uint8_t*)g_loadKind == g_eng.main + kLoadKindRva &&
+                           g_fastLoad == 1;
+    fprintf(rep, "%s install: open main+%X, done main+%X, area change main+%X bit 15, the "
+            "boot's main+%X bit 4, the screen's game main+%X bit 18\n",
+            installed ? "ok  " : "FAIL", kLoadOpenRva, kLoadDoneRva, kAreaChangeRva,
+            kLoadKindRva, kLoadGameRva);
+    if (!installed) {
+        fprintf(rep, "FAIL\n");
+        fclose(rep);
+        return 1;
+    }
+    int fails = 0;
+
+    // fastLoadFrame's truth table, in the mapped image's own bytes
+    volatile uint8_t* open = (volatile uint8_t*)g_loadOpen;
+    volatile uint8_t* done = (volatile uint8_t*)g_loadDone;
+    volatile LONG* area = (volatile LONG*)g_areaChange;
+    volatile LONG* game = (volatile LONG*)g_loadGame;
+    volatile LONG* kind = (volatile LONG*)g_loadKind;
+    DWORD oldProt;
+    bool writable = VirtualProtect((void*)open, 2, PAGE_READWRITE, &oldProt) &&
+                    VirtualProtect((void*)area, 4, PAGE_READWRITE, &oldProt) &&
+                    VirtualProtect((void*)game, 4, PAGE_READWRITE, &oldProt) &&
+                    VirtualProtect((void*)kind, 4, PAGE_READWRITE, &oldProt);
+    int combos = 0, wrong = 0;
+    for (int others = 0; writable && others < 2; others++) {
+        for (int bits = 0; bits < 256; bits++) {
+            const bool ask = bits & 1, rate = bits & 2, shim = bits & 4, op = bits & 8,
+                       dn = bits & 16, b15 = bits & 32, b18 = bits & 64, boot = bits & 128;
+            InterlockedExchange(&g_fastLoad, ask ? 1 : 0);
+            g_fps60 = rate ? 1 : 0;
+            g_presentPatched = shim ? 1 : 0;
+            *open = op ? 1 : 0;
+            *done = dn ? 1 : 0;
+            const LONG rest = others ? -1L : 0L;
+            *area = b15 ? (rest | (1L << 15)) : (rest & ~(1L << 15));
+            *game = b18 ? (rest | (1L << 18)) : (rest & ~(1L << 18));
+            *kind = boot ? (rest | (1L << 4)) : (rest & ~(1L << 4));
+            const bool want = ask && rate && shim && op && !dn && (b15 || boot) && !b18;
+            const bool got = fastLoadFrame();
+            wrong += got != want || (g_fastLoadNow != 0) != want;
+            combos++;
+        }
+    }
+    *open = 0;
+    *done = 0;
+    InterlockedExchange(&g_fastLoadNow, 0);
+    const bool tableOk = writable && combos == 512 && !wrong;
+    fails += !tableOk;
+    fprintf(rep, "%s fastLoadFrame: %d combinations of the ask, the rate, the shim, open, done, "
+            "bit 15, bit 18 and the boot's bit 4 (the flag words' other bits clear, then set): "
+            "%d wrong\n", tableOk ? "ok  " : "FAIL", combos, wrong);
+
+    // slotDue's cadence: a 120 Hz slot on a 10 MHz clock
+    {
+        const LONGLONG slot = 10000000 / 120;
+        LONGLONG at = 0, prev = 0;
+        int through = 0;
+        LONGLONG gapMin = 1LL << 62, gapMax = 0;
+        for (LONGLONG t = 1; t <= 10000000; t += 10000) {  // a frame every 1 ms for 1 s
+            if (slotDue(at, t, slot)) {
+                if (prev) {
+                    gapMin = t - prev < gapMin ? t - prev : gapMin;
+                    gapMax = t - prev > gapMax ? t - prev : gapMax;
+                }
+                prev = t;
+                through++;
+            }
+        }
+        LONGLONG at2 = 0;
+        int slowThrough = 0;
+        for (LONGLONG t = 1; t <= 10000000; t += 200000) {  // a frame every 20 ms
+            slowThrough += slotDue(at2, t, slot);
+        }
+        const bool ok = (through == 120 || through == 121) && gapMin >= 70000 &&
+                        gapMax <= 90000 && slowThrough == 50;
+        fails += !ok;
+        fprintf(rep, "%s slotDue: frames every 1 ms, %d of 1000 through in 1 s, %.0f to %.0f us "
+                "apart; frames every 20 ms, %d of 50 through\n", ok ? "ok  " : "FAIL", through,
+                gapMin / 10.0, gapMax / 10.0, slowThrough);
+    }
+
+    // the paw clock
+    int pawSlot = -1;
+    for (int i = 0; i < kFcReads; i++) {
+        if (kFrameClockReads[i].rva == 0x4003E0) {
+            pawSlot = kFrameClockReads[i].slot;
+        }
+    }
+    bool pawCount = false;
+    for (const WorldSite& s : kWorldSites) {
+        pawCount |= s.site == 0x40059A && s.kind == 7;
+    }
+    if (pawSlot < 0 || !pawCount) {
+        fails++;
+        fprintf(rep, "FAIL the paws' read 4003E0 (frame_clocks.h) or step 40059A (world_anims.h) "
+                "is missing\n");
+    } else {
+        struct PawCase {
+            uint32_t fps, n;
+        };
+        const PawCase cases[] = {{120, 4}, {60, 2}};
+        static const int kLen = 10 * 4 * 30;  // 30 paw steps at 120
+        static int before[kLen], after[kLen];
+        static uint32_t sAt[kLen], rAt[kLen];
+        int runs = 0, cadenceBad = 0, starts = 0, clockBad = 0;
+        for (const PawCase& c : cases) {
+            const int len = 10 * (int)c.n * 30;
+            for (uint32_t rebase = 1000; rebase < 1000 + 10 * c.n; rebase++) {
+                g_fcs = FrameClockState{};
+                uint32_t slots[kFcSlotCount] = {};
+                frameClockStep(rebase - 1, 0, 0, c.fps, false, slots);  // the fix off: no n
+                int paws = 0, steps = 0, lastStep = -1;
+                bool cadence = true;
+                for (int i = 0; i < len; i++) {
+                    const uint32_t fc = rebase + (uint32_t)i;
+                    frameClockStep(fc, c.n, c.fps / 60u, 60u, false, slots);
+                    sAt[i] = slots[0];
+                    rAt[i] = (fc - g_fcs.sFc0) % g_fcs.sN;
+                    before[i] = paws;
+                    if (slots[pawSlot] % 10 == 0 && (fc & (c.n - 1)) == 0 && ++paws > 7) {
+                        paws = 0;
+                    }
+                    after[i] = paws;
+                    if (paws != before[i]) {
+                        cadence &= lastStep < 0 || i - lastStep == 10 * (int)c.n;
+                        lastStep = i;
+                        steps++;
+                    }
+                }
+                cadence &= steps >= 29;
+                cadenceBad += !cadence;
+                runs++;
+                for (int s = 0; s < 10 * (int)c.n; s++) {
+                    FastPaws f = {true, sAt[s], mode == 1 ? 0u : rAt[s], c.n, 0, before[s]};
+                    for (int i = s; i < len; i++) {
+                        bool wrapped;
+                        if (fastPawsNext(f, &wrapped) != after[i] ||
+                            wrapped != (after[i] == 0 && before[i] == 7)) {
+                            clockBad++;
+                            break;
+                        }
+                    }
+                    starts++;
+                }
+            }
+        }
+        const bool cadenceOk = !cadenceBad, clockOk = !clockBad;
+        fails += !cadenceOk + !clockOk;
+        fprintf(rep, "%s the paws at the rate: %d runs (120 and 60, a rebase on every counter "
+                "value mod 10n), a step every 10n ticks in %d\n", cadenceOk ? "ok  " : "FAIL",
+                runs, runs - cadenceBad);
+        fprintf(rep, "%s the paw clock: %d starts (every tick of the first 10n), the screen's "
+                "count on every tick after in %d%s\n", clockOk ? "ok  " : "FAIL", starts,
+                starts - clockBad, mode == 1 ? " (started without its phase)" : "");
+    }
+    fprintf(rep, "%s\n", fails ? "FAIL" : "PASS");
+    fclose(rep);
+    return fails ? 1 : 0;
+}
+
+// Offline self-test of NativeResolution, driven by
+// tools/verify_native_resolution.py without the game. On a mapped main.dll
+// (nothing of it runs; its table is zero until main.dll's initializer runs,
+// so the test writes the shipped ten first):
+//   * nativeSizeFor over displays from 1280x720 to 7680x4320, 16:10 and
+//     ultrawide ones too;
+//   * the install for a 5120x2880 display: index 9 becomes 5120x2880, the
+//     other nine stay; with WindowControl built (its guard the epoch, a value
+//     from INT_MIN up, as in the game) and at index 9 it asks for index 9
+//     again (+28 = 9, +20 = 1), not while it is being built (-1) or before
+//     (0); for a 3840x2160 display it changes nothing;
+//   * the label: the ten labels built as the game's message data has them
+//     (digits 000D + d, the space 0000, x 0048, p 0040, then A301 8001) behind
+//     a message object at [main+79BEF8]; the poll must write "5120 x 2880px"
+//     over 0x2D2 with its A301 8001 kept, leave the other nine alone, and leave
+//     0x2D2 alone when a label is not "W x Hpx".
+// mode 0: as built; 1: the label read with the shipped text expected, which
+// must fail. report.txt: one line per check, then PASS or FAIL.
+extern "C" __declspec(dllexport) int OkamiNativeResolutionSelfTest(const char* mainPath,
+                                                                   const char* outDir,
+                                                                   int mode) {
+    char path[MAX_PATH];
+    snprintf(path, sizeof(path), "%s\\report.txt", outDir);
+    FILE* rep = fopen(path, "w");
+    if (!rep) {
+        return 2;
+    }
+    HMODULE m = LoadLibraryExA(mainPath, nullptr, DONT_RESOLVE_DLL_REFERENCES);
+    g_eng.main = (uint8_t*)m;
+    if (!m) {
+        fprintf(rep, "FAIL main.dll not mapped\nFAIL\n");
+        fclose(rep);
+        return 1;
+    }
+    int fails = 0;
+    // the size for each display
+    struct SizeCase {
+        int32_t W, H, w, h;
+    };
+    const SizeCase sizes[] = {
+        {1280, 720, 1280, 720},     {1920, 1080, 1920, 1080}, {2560, 1440, 2560, 1440},
+        {3840, 2160, 3840, 2160},   {5120, 2880, 5120, 2880}, {6016, 3384, 6016, 3384},
+        {7680, 4320, 7680, 4320},   {2560, 1600, 2560, 1440}, {3840, 2400, 3840, 2160},
+        {5120, 3200, 5120, 2880},   {3440, 1440, 2560, 1440}, {5120, 2160, 3840, 2160},
+        {7680, 2160, 3840, 2160},   {5000, 2813, 4992, 2808}, {4000, 4000, 4000, 2250},
+    };
+    int sizeBad = 0;
+    for (const SizeCase& c : sizes) {
+        int32_t w, h;
+        nativeSizeFor(c.W, c.H, &w, &h);
+        if (w != c.w || h != c.h || w * 9 != h * 16) {
+            sizeBad++;
+            fprintf(rep, "     %dx%d -> %dx%d, want %dx%d\n", c.W, c.H, w, h, c.w, c.h);
+        }
+    }
+    fails += sizeBad != 0;
+    fprintf(rep, "%s nativeSizeFor: %d displays, %d wrong\n", sizeBad ? "FAIL" : "ok  ",
+            (int)(sizeof(sizes) / sizeof(sizes[0])), sizeBad);
+
+    // the install, on the mapped image's own table and WindowControl
+    uint8_t* mm = (uint8_t*)m;
+    int32_t* table = (int32_t*)(mm + kResTableRva);
+    LONG* guard = (LONG*)(mm + kWindowControlGuardRva);
+    uint8_t* wc = mm + kWindowControlRva;
+    uint8_t** msgObj = (uint8_t**)(mm + kMessagesRva);
+    DWORD oldProt;
+    const bool writable = VirtualProtect(table, 80, PAGE_READWRITE, &oldProt) &&
+                          VirtualProtect(guard, 4, PAGE_READWRITE, &oldProt) &&
+                          VirtualProtect(wc, 0x40, PAGE_READWRITE, &oldProt) &&
+                          VirtualProtect(msgObj, 8, PAGE_READWRITE, &oldProt);
+    auto stockTable = [&]() {
+        for (int i = 0; i < 10; i++) {
+            table[2 * i] = kResTableStock[i][0];
+            table[2 * i + 1] = kResTableStock[i][1];
+        }
+    };
+    auto othersStock = [&]() {
+        bool ok = true;
+        for (int i = 0; i < 9; i++) {
+            ok &= table[2 * i] == kResTableStock[i][0] && table[2 * i + 1] == kResTableStock[i][1];
+        }
+        return ok;
+    };
+    bool installOk = writable;
+    if (writable) {
+        const bool codeOk = nativeResolutionCodeOk(mm);
+        // a 4K display: nothing changes
+        stockTable();
+        g_nativeRes[0] = g_nativeRes[1] = 0;
+        *guard = 0;
+        const bool k4 = !installNativeResolutionFor(3840, 2160) && table[18] == 3840 &&
+                        table[19] == 2160 && othersStock() && !g_nativeRes[0];
+        // a 5K display, WindowControl not built yet: index 9 only, no request
+        stockTable();
+        memset(wc, 0, 0x40);
+        const bool k5 = installNativeResolutionFor(5120, 2880) && table[18] == 5120 &&
+                        table[19] == 2880 && othersStock() && g_nativeRes[0] == 5120 &&
+                        g_nativeRes[1] == 2880 && wc[0x20] == 0;
+        // being built (-1) at index 9: not asked
+        stockTable();
+        memset(wc, 0, 0x40);
+        *guard = -1;
+        *(int32_t*)(wc + 0xC) = 9;
+        const bool building = installNativeResolutionFor(5120, 2880) && wc[0x20] == 0;
+        // built (the guard as the running game had it) and at index 9: asked again
+        stockTable();
+        memset(wc, 0, 0x40);
+        *guard = (LONG)0x80000008;
+        *(int32_t*)(wc + 0xC) = 9;
+        const bool again = installNativeResolutionFor(5120, 2880) && wc[0x20] == 1 &&
+                           *(int32_t*)(wc + 0x28) == 9;
+        // built at another index: not asked
+        stockTable();
+        memset(wc, 0, 0x40);
+        *(int32_t*)(wc + 0xC) = 8;
+        const bool notAgain = installNativeResolutionFor(5120, 2880) && wc[0x20] == 0;
+        // a changed table is left alone
+        stockTable();
+        table[2] = 1;
+        const bool changed = !installNativeResolutionFor(5120, 2880) && table[18] == 3840;
+        installOk = codeOk && k4 && k5 && building && again && notAgain && changed;
+        fprintf(rep, "%s install: code %d, 4K display untouched %d, 5K display index 9 only %d, "
+                "not asked while being built %d, asked again when built at 9 %d, not at 8 %d, "
+                "a changed table left alone %d\n",
+                installOk ? "ok  " : "FAIL", codeOk, k4, k5, building, again, notAgain, changed);
+    } else {
+        fprintf(rep, "FAIL install: the mapped image's table is not writable\n");
+    }
+    fails += !installOk;
+
+    // the label, on message data built as the game's
+    static uint8_t bank[0x2000 * 8 + 1024];
+    static uint8_t* banks[1];
+    auto glyphOf = [](char c) -> uint16_t {
+        return c == ' ' ? 0x0000 : c == 'x' ? 0x0048 : c == 'p' ? 0x0040 : (uint16_t)(0x0D + c - '0');
+    };
+    auto buildLabels = [&](bool odd) {
+        memset(bank, 0, sizeof(bank));
+        uint32_t at = 0x2000 * 8;  // the messages after the entries
+        for (int i = 0; i < 10; i++) {
+            char t[32];
+            snprintf(t, sizeof(t), "%d x %dpx", kResTableStock[i][0], kResTableStock[i][1]);
+            const uint32_t id = kResLabelMsg + i;
+            *(uint32_t*)(bank + 4 + 8 * id) = at;
+            uint16_t* g = (uint16_t*)(bank + at);
+            int n = 0;
+            for (const char* c = t; *c; c++) {
+                g[n++] = glyphOf(*c);
+            }
+            if (odd && i == 2) {
+                g[n++] = 0x0000;  // a label that is not "W x Hpx"
+            }
+            g[n++] = 0xA301;
+            g[n++] = 0x8001;
+            at += 2 * (n + 1);
+        }
+        banks[0] = bank;
+        *msgObj = (uint8_t*)banks;
+    };
+    auto readLabel = [&](uint32_t id, char* out, size_t n, uint16_t* tail) {
+        const uint16_t* g = (const uint16_t*)(bank + *(uint32_t*)(bank + 4 + 8 * id));
+        size_t k = 0;
+        for (; g[k] < 0x8000 && k + 1 < n; k++) {
+            const uint16_t c = g[k];
+            out[k] = c == 0x0000 ? ' ' : c == 0x0048 ? 'x' : c == 0x0040 ? 'p'
+                   : (c >= 0x0D && c <= 0x16) ? (char)('0' + c - 0x0D) : '?';
+        }
+        out[k] = 0;
+        tail[0] = g[k];
+        tail[1] = g[k + 1];
+    };
+    bool labelOk = writable;
+    if (writable) {
+        g_nativeRes[0] = 5120;
+        g_nativeRes[1] = 2880;
+        buildLabels(false);
+        for (int i = 0; i < 10; i++) {
+            nativeLabelPoll();  // once a second: every 10th call
+        }
+        char top[32], other[32];
+        uint16_t tail[2], tail8[2];
+        readLabel(kResLabelMsg + 9, top, sizeof(top), tail);
+        readLabel(kResLabelMsg + 8, other, sizeof(other), tail8);
+        const char* want = mode == 1 ? "3840 x 2160px" : "5120 x 2880px";
+        const bool written = !strcmp(top, want) && tail[0] == 0xA301 && tail[1] == 0x8001 &&
+                             !strcmp(other, "2560 x 1440px") && tail8[0] == 0xA301;
+        // and once more: already ours, left as it is
+        for (int i = 0; i < 10; i++) {
+            nativeLabelPoll();
+        }
+        char top2[32];
+        uint16_t tail2[2];
+        readLabel(kResLabelMsg + 9, top2, sizeof(top2), tail2);
+        const bool kept = !strcmp(top2, top) && tail2[0] == 0xA301 && tail2[1] == 0x8001;
+        // a label that is not "W x Hpx": 0x2D2 stays
+        buildLabels(true);
+        for (int i = 0; i < 10; i++) {
+            nativeLabelPoll();
+        }
+        char top3[32];
+        uint16_t tail3[2];
+        readLabel(kResLabelMsg + 9, top3, sizeof(top3), tail3);
+        const bool odd = !strcmp(top3, "3840 x 2160px");
+        labelOk = written && kept && odd;
+        fprintf(rep, "%s label: 0x2D2 reads \"%s\" (want \"%s\") with its A301 8001 %d, 0x2D1 "
+                "untouched %d, the next poll leaves it %d, a label not \"W x Hpx\" leaves 0x2D2 "
+                "\"%s\" %d\n", labelOk ? "ok  " : "FAIL", top, want,
+                tail[0] == 0xA301 && tail[1] == 0x8001, !strcmp(other, "2560 x 1440px"), kept,
+                top3, odd);
+        *msgObj = nullptr;
+    }
+    fails += !labelOk;
+    fprintf(rep, "%s\n", fails ? "FAIL" : "PASS");
+    fclose(rep);
+    return fails ? 1 : 0;
+}
+
 // What the ini asks for that did not go in: for the log, and for a red first
 // line on the overlay (g_installProblems). On 2026-09-25 a whole session was
 // played with seven families missing (no room for their caves), said only in
@@ -10305,7 +12996,9 @@ static void noteInstallProblems() {
         add(g_cfg.fixMenuTransitions && missingState(menuTransitionState()), "menus");
         add(g_cfg.fixWorldAnims && missingState(worldAnimState()), "world anims");
         add(g_cfg.fixTaskWaits && missingState(taskWaitState()), "task waits");
-        add(g_cfg.drawDistance > 1 && !g_drawDistanceDone, "draw distance");
+        add((g_cfg.drawDistance > 1 || g_cfg.drawKeyVk || g_cfg.sceneControl) &&
+                g_drawDistanceDone != drawDistanceSiteCount(),
+            "draw distance");
     }
     add(g_cfg.enemyWatch && !g_ewOn, "enemy watch");
     add(g_cfg.brushWatch && !g_bwReady, "brush watch");
@@ -10486,6 +13179,1254 @@ static void noticeGameUntouched(const char* why) {
     startOverlayWindow();
 }
 
+// From the watcher, every pass: a line a minute while the patch paces, when a
+// frame was late or the wake margin moved 0.1 ms or more since its last line.
+// Release logs have no status lines; this is what a report of the game
+// running slow needs (a PC that cannot hold the rate shows many restarts).
+static void paceLog(LONGLONG now) {
+    static LONGLONG since = 0;
+    static LONG frames0 = 0, kept0 = 0, restarts0 = 0, stale0 = 0;
+    static LONGLONG loggedMargin = 0;
+    const LONG frames = g_presentCount, kept = g_paceKept, restarts = g_paceRestarts,
+               stale = g_paceStale;
+    const bool pacing = g_fps60 && g_presentPatched;
+    if (pacing && since && now - since < 60 * g_qpcFreq) {
+        return;
+    }
+    if (pacing && since) {
+        const LONGLONG margin = g_wakeMarginTicks;
+        const LONGLONG moved = margin > loggedMargin ? margin - loggedMargin : loggedMargin - margin;
+        if (kept != kept0 || restarts != restarts0 || stale != stale0 ||
+            moved >= g_qpcFreq / 10000) {
+            logf("pacing: %ld frames in %.0f s at %ld Hz: %ld late within the tolerance, %ld grid "
+                 "restarts after a late frame, %ld for a stale grid; wake margin %.2f ms",
+                 (long)(frames - frames0), (double)(now - since) / (double)g_qpcFreq,
+                 (long)g_targetHz, (long)(kept - kept0), (long)(restarts - restarts0),
+                 (long)(stale - stale0), (double)margin * 1000.0 / (double)g_qpcFreq);
+            loggedMargin = margin;
+        }
+    }
+    // a new minute, or none while the patch does not pace (30 fps)
+    since = pacing ? now : 0;
+    frames0 = frames;
+    kept0 = kept;
+    restarts0 = restarts;
+    stale0 = stale;
+}
+
+// From the watcher, every pass: a `frame work:` line a minute while the patch
+// paces (paceFrame's WorkStats), with the draw distance in force when it is
+// in. A window ends early when the rate changes or, with force, before the
+// draw distance changes, so each setting gets lines of its own; a window cut
+// short is logged if it ran 10 s.
+static void workLog(LONGLONG now, bool force) {
+    static LONGLONG since = 0;
+    static LONG hz0 = 0;
+    static int k0 = 1;
+    const bool pacing = g_fps60 && g_presentPatched;
+    const LONG hz = g_targetHz;
+    const bool cut = since && (force || !pacing || hz != hz0);
+    if (since && !cut && now - since < 60 * g_qpcFreq) {
+        return;
+    }
+    WorkStats w;
+    workTake(&w);
+    const double secs = since ? (double)(now - since) / (double)g_qpcFreq : 0.0;
+    if (since && w.n && (!cut || secs >= 10.0)) {
+        const double slot = 1000.0 / (double)(hz0 > 0 ? hz0 : 60);
+        char dd[48] = "";
+        if (g_drawDistanceDone == drawDistanceSiteCount()) {
+            snprintf(dd, sizeof(dd), "; draw distance x%d", k0);
+        }
+        char desc[768];
+        workDescribe(w, slot, desc, sizeof(desc));
+        logf("frame work: %lu frames in %.0f s at %ld Hz: %s%s", (unsigned long)w.n, secs,
+             (long)hz0, desc, dd);
+    }
+    // the next window; none while the patch does not pace (at 30 fps the
+    // engine's own wait is inside the frame)
+    since = pacing ? now : 0;
+    hz0 = hz;
+    k0 = drawFactorNow();
+}
+
+// From the watcher, on DrawDistanceKey: the next factor, 1 -> 2 -> ... -> 6
+// -> 1. The stubs read it at every use, so it applies from the next frame.
+static void cycleDrawDistance() {
+    if (!g_drawFactor || g_drawDistanceDone != drawDistanceSiteCount()) {
+        showNotice("Okami HD: the draw distance is not in (see okami_hackfix.log)", 2500, true);
+        return;
+    }
+    const LONGLONG now = qpc();
+    workLog(now, true);  // the old factor's frame work, up to now
+    const int next = drawFactorNow() >= 6 ? 1 : drawFactorNow() + 1;
+    InterlockedExchange((volatile LONG*)g_drawFactor, next);
+    g_cfg.drawDistance = next;
+    workLog(now, true);  // starts the new factor's window
+    logf("draw distance -> x%d (%s)", next, g_cfg.drawKeyName);
+    fogLog(now, true);
+    char note[96];
+    snprintf(note, sizeof(note), "Okami HD: draw distance x%d%s", next,
+             next == 1 ? " (as shipped)" : "");
+    showNotice(note, 2500);
+    // remembered for the next launch, in okami_hackfix.ini only, as F9 does
+    if (!g_cfg.iniLegacy && g_cfg.iniPath[0]) {
+        char v[8];
+        snprintf(v, sizeof(v), "%d", next);
+        if (!WritePrivateProfileStringA("Main", "DrawDistance", v, g_cfg.iniPath)) {
+            logf("draw distance: could not save DrawDistance=%s to %s (%lu)", v, g_cfg.iniPath,
+                 GetLastError());
+        }
+    }
+    if (g_cfg.beep) {
+        MessageBeep(MB_OK);
+    }
+}
+
+// The rate in force (30, 60 or 120), and F9's switch to another, without
+// F9's notice, beep or save.
+static int frameRateNow() {
+    return !g_fps60 ? 30 : (g_fast120 && g_fpsImmsOk) ? 120 : 60;
+}
+
+static void setFrameRate(int next) {
+    InterlockedExchange(&g_fast120, next == 120 ? 1 : 0);
+    if ((next != 30) != (g_fps60 != 0)) {
+        InterlockedExchange(&g_fps60, next != 30 ? 1 : 0);
+        applyFpsMode(true);
+    }
+    // the ladder follows g_fast120 in the watcher's same pass
+}
+
+// ---------------------------------------------------------------------------
+// Scene control: in-game tests without a player (tools/scene.py)
+// ---------------------------------------------------------------------------
+//
+// With [Scene] Control=1 (only in the test ini tools/scene.py writes, never in
+// a player's), the watcher polls <game>\okami_scene\cmd.txt. tools/scene.py
+// writes a batch there (as cmd.tmp, then a rename): a line `id <token>`, then
+// one command a line. The watcher takes the file, runs the commands in order
+// (some over time), and writes one result line each, `ok ...` or `error ...`,
+// to done-<token>.txt. Input (keys, the mouse) is tools/scene.py's, through
+// SendInput while the game is in front; what needs the game's own state is
+// here:
+//   dd K            the draw distance factor, 1..6
+//   fps R           30, 60 or 120, as F9 (not saved)
+//   wait MS         nothing for MS
+//   work MS         the frames' work over MS (paceFrame's measure)
+//   shot NAME [W] [NITS] [auto|sdr|pq|scrgb]
+//                   the frame as a W-wide sRGB PNG (default 1280) in
+//                   okami_scene\shots\NAME.png; HDR shown with NITS at white
+//                   (default 203) and clipped above
+//   fog             the area's fog: start, end, colour
+//   pos             Amaterasu's position and state bytes (pl00 +E34/+E35)
+//   state           the rate, the factor, the presents so far, the engine
+//                   limiter's cap, where the patch waits, the worker yields
+//   limiter stock|loose
+//                   the engine's limiter at the rate, the patch's wait after
+//                   Present (1.0.4), or FixEngineLimiter's (not saved)
+//   workers stock|sleep
+//                   the two spinning worker loops at the stock 10 us or
+//                   FixWorkerSpin's 1000 us (not saved)
+//   devscan [stock|cached]
+//                   the engine's device scan: every scan lists, or
+//                   FixDeviceScan's list; with the scans and listings so far
+//   mmcss on|off    the patch's MMCSS registration of the frame thread, in or
+//                   out (FixWakePriority's, live; not saved)
+//   log TEXT        a `scene:` line in okami_hackfix.log
+//
+// A shot works while the patch hooks Present (60 and 120; at F9's 30 the
+// shim is out). The frame thread copies the back buffer into a staging
+// texture in the shim, reads it back on a later frame without waiting
+// (D3D11_MAP_FLAG_DO_NOT_WAIT), and a worker thread converts it and writes
+// the PNG, so the game loses one copy of the frame and a memcpy, not the
+// conversion.
+
+enum ShotTransfer { SHOT_AUTO = 0, SHOT_SDR = 1, SHOT_PQ = 2, SHOT_SCRGB = 3 };
+enum ShotKind { SHOT_NONE = 0, SHOT_BGRA8, SHOT_RGBA8, SHOT_RGB10A2, SHOT_RGBA16F };
+
+static const GUID kIidTexture2D = {0x6f15aaf2, 0xd208, 0x4e89,
+                                   {0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}};
+static const GUID kClsidWicFactory = {0xcacaf262, 0x9370, 0x4615,
+                                      {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}};
+static const GUID kIidWicFactory = {0xec5ec8a9, 0xc395, 0x4314,
+                                    {0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70}};
+static const GUID kGuidContainerPng = {0x1b7cfaf4, 0x713f, 0x473c,
+                                       {0xbb, 0xcd, 0x61, 0x37, 0x42, 0x5f, 0xae, 0xaf}};
+static const GUID kGuidBgr24 = {0x6fddc324, 0x4e03, 0x4bfe,
+                                {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x0c}};
+
+static ShotKind shotKindOf(int fmt) {
+    switch (fmt) {
+        case 87: case 88: case 90: case 91: case 92: case 93:  // B8G8R8A8/X8 (typeless, sRGB)
+            return SHOT_BGRA8;
+        case 27: case 28: case 29:                              // R8G8B8A8 (typeless, sRGB)
+            return SHOT_RGBA8;
+        case 23: case 24:                                       // R10G10B10A2 (typeless)
+            return SHOT_RGB10A2;
+        case 9: case 10:                                        // R16G16B16A16 (typeless, float)
+            return SHOT_RGBA16F;
+        default:
+            return SHOT_NONE;
+    }
+}
+
+static size_t shotBytesPerPixel(int fmt) {
+    ShotKind k = shotKindOf(fmt);
+    return k == SHOT_NONE ? 0 : k == SHOT_RGBA16F ? 8 : 4;
+}
+
+// auto: 10-bit is HDR10 (PQ, BT.2020), half float scRGB, 8-bit sRGB
+static int shotResolveTransfer(int fmt, int transfer) {
+    if (transfer != SHOT_AUTO) {
+        return transfer;
+    }
+    ShotKind k = shotKindOf(fmt);
+    return k == SHOT_RGB10A2 ? SHOT_PQ : k == SHOT_RGBA16F ? SHOT_SCRGB : SHOT_SDR;
+}
+
+static const char* shotTransferName(int t) {
+    return t == SHOT_PQ ? "pq" : t == SHOT_SCRGB ? "scrgb" : "sdr";
+}
+
+static float srgbToLinear(float v) {
+    return v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f);
+}
+
+static float linearToSrgb(float v) {
+    return v <= 0.0031308f ? v * 12.92f : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
+}
+
+static const float kPqM1 = 0.1593017578125f, kPqM2 = 78.84375f, kPqC1 = 0.8359375f,
+                   kPqC2 = 18.8515625f, kPqC3 = 18.6875f;
+
+static float pqToNits(float e) {
+    const float p = powf(e, 1.0f / kPqM2);
+    const float num = fmaxf(p - kPqC1, 0.0f), den = kPqC2 - kPqC3 * p;
+    return den > 0.0f ? 10000.0f * powf(num / den, 1.0f / kPqM1) : 10000.0f;
+}
+
+static float nitsToPq(float nits) {
+    const float y = powf(fmaxf(nits, 0.0f) / 10000.0f, kPqM1);
+    return powf((kPqC1 + kPqC2 * y) / (1.0f + kPqC3 * y), kPqM2);
+}
+
+static float halfToFloat(uint16_t h) {
+    uint32_t s = (uint32_t)(h & 0x8000) << 16, e = (h >> 10) & 0x1F, m = h & 0x3FF, f;
+    if (e == 0) {
+        if (m == 0) {
+            f = s;
+        } else {  // subnormal: normalise
+            e = 113;
+            while (!(m & 0x400)) {
+                m <<= 1;
+                e--;
+            }
+            f = s | (e << 23) | ((m & 0x3FF) << 13);
+        }
+    } else if (e == 31) {
+        f = s | 0x7F800000 | (m << 13);
+    } else {
+        f = s | ((e + 112) << 23) | (m << 13);
+    }
+    float out;
+    memcpy(&out, &f, 4);
+    return out;
+}
+
+// The frame (sw x sh, pitch bytes a row, DXGI format fmt) as dw x dh 24-bit
+// BGR in sRGB, box-filtered in linear light. 8-bit is decoded as sRGB, 10-bit
+// as PQ (BT.2020, converted to BT.709) or with transfer sdr as sRGB, half
+// float as scRGB (1.0 = 80 nits) or with sdr as linear. HDR is shown with
+// `paper` nits at white and clipped above.
+static bool shotConvert(const uint8_t* src, int sw, int sh, size_t pitch, int fmt, int transfer,
+                        float paper, uint8_t* dst, int dw, int dh, char* why, size_t whyN) {
+    const ShotKind kind = shotKindOf(fmt);
+    if (kind == SHOT_NONE || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || dw > sw || dh > sh) {
+        snprintf(why, whyN, "format %d or size %dx%d -> %dx%d not handled", fmt, sw, sh, dw, dh);
+        return false;
+    }
+    const int t = shotResolveTransfer(fmt, transfer);
+    if (!(paper > 1.0f)) {
+        paper = 203.0f;
+    }
+    static float lut8[256], lut10sdr[1024], lut10pq[1024];
+    static uint8_t enc[4096];
+    static float* lutHalf = nullptr;
+    static LONG lutsReady = 0;
+    if (!InterlockedCompareExchange(&lutsReady, 0, 0)) {
+        for (int i = 0; i < 256; i++) {
+            lut8[i] = srgbToLinear(i / 255.0f);
+        }
+        for (int i = 0; i < 1024; i++) {
+            lut10sdr[i] = srgbToLinear(i / 1023.0f);
+            lut10pq[i] = pqToNits(i / 1023.0f);
+        }
+        for (int i = 0; i < 4096; i++) {
+            enc[i] = (uint8_t)(linearToSrgb(i / 4095.0f) * 255.0f + 0.5f);
+        }
+        InterlockedExchange(&lutsReady, 1);
+    }
+    if (kind == SHOT_RGBA16F && !lutHalf) {
+        float* l = (float*)malloc(65536 * sizeof(float));
+        if (!l) {
+            snprintf(why, whyN, "out of memory");
+            return false;
+        }
+        for (int i = 0; i < 65536; i++) {
+            float v = halfToFloat((uint16_t)i);
+            l[i] = (v >= 0.0f && v < 1.0e5f) ? v : 0.0f;  // negatives, NaN, inf
+        }
+        if (InterlockedCompareExchangePointer((void* volatile*)&lutHalf, l, nullptr) != nullptr) {
+            free(l);
+        }
+    }
+    int* x0 = (int*)malloc(sizeof(int) * (size_t)(dw + 1));
+    double* acc = (double*)malloc(sizeof(double) * 3 * (size_t)dw);
+    if (!x0 || !acc) {
+        free(x0);
+        free(acc);
+        snprintf(why, whyN, "out of memory");
+        return false;
+    }
+    for (int ox = 0; ox <= dw; ox++) {
+        x0[ox] = (int)((int64_t)ox * sw / dw);
+    }
+    for (int oy = 0; oy < dh; oy++) {
+        const int y0 = (int)((int64_t)oy * sh / dh), y1 = (int)((int64_t)(oy + 1) * sh / dh);
+        memset(acc, 0, sizeof(double) * 3 * (size_t)dw);
+        for (int y = y0; y < y1; y++) {
+            const uint8_t* row = src + (size_t)y * pitch;
+            for (int ox = 0; ox < dw; ox++) {
+                double r = 0, g = 0, b = 0;
+                for (int x = x0[ox]; x < x0[ox + 1]; x++) {
+                    if (kind == SHOT_BGRA8) {
+                        const uint8_t* p = row + 4 * (size_t)x;
+                        r += lut8[p[2]];
+                        g += lut8[p[1]];
+                        b += lut8[p[0]];
+                    } else if (kind == SHOT_RGBA8) {
+                        const uint8_t* p = row + 4 * (size_t)x;
+                        r += lut8[p[0]];
+                        g += lut8[p[1]];
+                        b += lut8[p[2]];
+                    } else if (kind == SHOT_RGB10A2) {
+                        uint32_t v;
+                        memcpy(&v, row + 4 * (size_t)x, 4);
+                        const float* l = t == SHOT_PQ ? lut10pq : lut10sdr;
+                        r += l[v & 0x3FF];
+                        g += l[(v >> 10) & 0x3FF];
+                        b += l[(v >> 20) & 0x3FF];
+                    } else {
+                        uint16_t h[3];
+                        memcpy(h, row + 8 * (size_t)x, 6);
+                        r += lutHalf[h[0]];
+                        g += lutHalf[h[1]];
+                        b += lutHalf[h[2]];
+                    }
+                }
+                acc[3 * ox] += r;
+                acc[3 * ox + 1] += g;
+                acc[3 * ox + 2] += b;
+            }
+        }
+        uint8_t* out = dst + (size_t)oy * dw * 3;
+        for (int ox = 0; ox < dw; ox++) {
+            const double n = (double)(x0[ox + 1] - x0[ox]) * (double)(y1 - y0);
+            double r = acc[3 * ox] / n, g = acc[3 * ox + 1] / n, b = acc[3 * ox + 2] / n;
+            if (t == SHOT_PQ) {  // nits in BT.2020 -> BT.709 relative to white
+                const double r7 = 1.660491 * r - 0.587641 * g - 0.072850 * b;
+                const double g7 = -0.124550 * r + 1.132900 * g - 0.008349 * b;
+                const double b7 = -0.018151 * r - 0.100579 * g + 1.118730 * b;
+                r = r7 / paper;
+                g = g7 / paper;
+                b = b7 / paper;
+            } else if (t == SHOT_SCRGB) {
+                r *= 80.0 / paper;
+                g *= 80.0 / paper;
+                b *= 80.0 / paper;
+            }
+            const double c[3] = {b, g, r};  // BGR
+            for (int i = 0; i < 3; i++) {
+                double v = c[i] > 0.0 ? (c[i] < 1.0 ? c[i] : 1.0) : 0.0;
+                out[3 * ox + i] = enc[(int)(v * 4095.0 + 0.5)];
+            }
+        }
+    }
+    free(x0);
+    free(acc);
+    return true;
+}
+
+static bool shotWritePng(const char* path, const uint8_t* bgr, int w, int h, char* why,
+                         size_t whyN) {
+    const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    IWICImagingFactory* f = nullptr;
+    IWICStream* s = nullptr;
+    IWICBitmapEncoder* e = nullptr;
+    IWICBitmapFrameEncode* fr = nullptr;
+    IPropertyBag2* props = nullptr;
+    wchar_t wpath[MAX_PATH];
+    MultiByteToWideChar(CP_ACP, 0, path, -1, wpath, MAX_PATH);
+    HRESULT hr = CoCreateInstance(kClsidWicFactory, nullptr, CLSCTX_INPROC_SERVER, kIidWicFactory,
+                                  (void**)&f);
+    if (SUCCEEDED(hr)) {
+        hr = f->CreateStream(&s);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = s->InitializeFromFilename(wpath, GENERIC_WRITE);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = f->CreateEncoder(kGuidContainerPng, nullptr, &e);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = e->Initialize(s, WICBitmapEncoderNoCache);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = e->CreateNewFrame(&fr, &props);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = fr->Initialize(props);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = fr->SetSize((UINT)w, (UINT)h);
+    }
+    WICPixelFormatGUID pf = kGuidBgr24;
+    if (SUCCEEDED(hr)) {
+        hr = fr->SetPixelFormat(&pf);
+    }
+    if (SUCCEEDED(hr) && memcmp(&pf, &kGuidBgr24, sizeof(pf)) != 0) {
+        hr = E_FAIL;  // the encoder wants a pixel format other than ours
+    }
+    if (SUCCEEDED(hr)) {
+        hr = fr->WritePixels((UINT)h, (UINT)(w * 3), (UINT)(w * 3 * h), (BYTE*)bgr);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = fr->Commit();
+    }
+    if (SUCCEEDED(hr)) {
+        hr = e->Commit();
+    }
+    if (FAILED(hr)) {
+        snprintf(why, whyN, "the PNG encoder failed (hr 0x%08lX)", (unsigned long)hr);
+    }
+    if (props) {
+        props->Release();
+    }
+    if (fr) {
+        fr->Release();
+    }
+    if (e) {
+        e->Release();
+    }
+    if (s) {
+        s->Release();
+    }
+    if (f) {
+        f->Release();
+    }
+    if (SUCCEEDED(co)) {
+        CoUninitialize();
+    }
+    return SUCCEEDED(hr);
+}
+
+// Copies mip 0 of tex (resolved first if multisampled) into a new staging
+// texture; *desc is tex's.
+static HRESULT shotCopy(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* tex,
+                        ID3D11Texture2D** staging, D3D11_TEXTURE2D_DESC* desc) {
+    tex->GetDesc(desc);
+    D3D11_TEXTURE2D_DESC sd = *desc;
+    sd.MipLevels = 1;
+    sd.ArraySize = 1;
+    sd.SampleDesc.Count = 1;
+    sd.SampleDesc.Quality = 0;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.BindFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    sd.MiscFlags = 0;
+    ID3D11Texture2D* src = tex;
+    ID3D11Texture2D* resolved = nullptr;
+    if (desc->SampleDesc.Count > 1) {
+        D3D11_TEXTURE2D_DESC rd = sd;
+        rd.Usage = D3D11_USAGE_DEFAULT;
+        rd.CPUAccessFlags = 0;
+        HRESULT hr = dev->CreateTexture2D(&rd, nullptr, &resolved);
+        if (FAILED(hr)) {
+            return hr;
+        }
+        ctx->ResolveSubresource(resolved, 0, tex, 0, desc->Format);
+        src = resolved;
+    }
+    HRESULT hr = dev->CreateTexture2D(&sd, nullptr, staging);
+    if (SUCCEEDED(hr)) {
+        ctx->CopySubresourceRegion(*staging, 0, 0, 0, 0, src, 0, nullptr);
+    }
+    if (resolved) {
+        resolved->Release();
+    }
+    return hr;
+}
+
+// Maps the staging copy (flags 0 waits for the GPU, DO_NOT_WAIT does not)
+// and copies its rows out, tightly packed; DXGI_ERROR_WAS_STILL_DRAWING while
+// the GPU is not done with it.
+static HRESULT shotRead(ID3D11DeviceContext* ctx, ID3D11Texture2D* staging,
+                        const D3D11_TEXTURE2D_DESC& d, UINT flags, uint8_t** out, size_t* pitch) {
+    D3D11_MAPPED_SUBRESOURCE m;
+    HRESULT hr = ctx->Map(staging, 0, D3D11_MAP_READ, flags, &m);
+    if (FAILED(hr)) {
+        return hr;
+    }
+    const size_t row = shotBytesPerPixel((int)d.Format) * d.Width;
+    uint8_t* buf = row ? (uint8_t*)malloc(row * d.Height) : nullptr;
+    if (buf) {
+        for (UINT y = 0; y < d.Height; y++) {
+            memcpy(buf + (size_t)y * row, (const uint8_t*)m.pData + (size_t)y * m.RowPitch, row);
+        }
+    }
+    ctx->Unmap(staging, 0);
+    if (!buf) {
+        return E_OUTOFMEMORY;
+    }
+    *out = buf;
+    *pitch = row;
+    return S_OK;
+}
+
+struct ShotJob {
+    char path[MAX_PATH];
+    int width;     // the PNG's width; its height follows the frame's aspect
+    float paper;   // nits shown at white (HDR)
+    int transfer;  // ShotTransfer
+};
+static ShotJob g_shotJob;               // set by the watcher before it raises g_shotPending
+static volatile LONG g_shotDone = 0;    // set with g_shotResult by whoever finishes the shot
+static char g_shotResult[400];
+// the frame thread's, between the copy and the read back
+static ID3D11Texture2D* g_shotStaging = nullptr;
+static ID3D11DeviceContext* g_shotCtx = nullptr;
+static D3D11_TEXTURE2D_DESC g_shotDesc;
+static int g_shotWaits = 0;
+
+static void shotFinish(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_shotResult, sizeof(g_shotResult), fmt, ap);
+    va_end(ap);
+    InterlockedExchange(&g_shotPending, 0);
+    InterlockedExchange(&g_shotDone, 1);
+}
+
+struct ShotWork {
+    uint8_t* pixels;
+    size_t pitch;
+    int w, h, fmt;
+    ShotJob job;
+};
+
+static DWORD WINAPI shotEncodeThread(void* arg) {
+    ShotWork* w = (ShotWork*)arg;
+    int dw = w->job.width > 0 ? w->job.width : 1280;
+    if (dw > w->w) {
+        dw = w->w;
+    }
+    int dh = (int)((int64_t)w->h * dw / w->w);
+    if (dh < 1) {
+        dh = 1;
+    }
+    uint8_t* bgr = (uint8_t*)malloc((size_t)dw * dh * 3);
+    char why[160] = "out of memory";
+    const bool ok = bgr &&
+                    shotConvert(w->pixels, w->w, w->h, w->pitch, w->fmt, w->job.transfer,
+                                w->job.paper, bgr, dw, dh, why, sizeof(why)) &&
+                    shotWritePng(w->job.path, bgr, dw, dh, why, sizeof(why));
+    if (ok) {
+        shotFinish("ok shot %s %dx%d from %dx%d format %d %s", w->job.path, dw, dh, w->w, w->h,
+                   w->fmt, shotTransferName(shotResolveTransfer(w->fmt, w->job.transfer)));
+    } else {
+        shotFinish("error shot %s: %s", w->job.path, why);
+    }
+    free(bgr);
+    free(w->pixels);
+    delete w;
+    return 0;
+}
+
+static void shotDropStaging() {
+    if (g_shotStaging) {
+        g_shotStaging->Release();
+        g_shotStaging = nullptr;
+    }
+    if (g_shotCtx) {
+        g_shotCtx->Release();
+        g_shotCtx = nullptr;
+    }
+}
+
+// The frame thread, in the shim before Present, while g_shotPending is up:
+// the copy on the first frame, the read back on a later one.
+static void shotOnPresent(IDXGISwapChain* sc) {
+    if (!g_shotStaging) {
+        ID3D11Texture2D* bb = nullptr;
+        HRESULT hr = sc->GetBuffer(0, kIidTexture2D, (void**)&bb);
+        if (FAILED(hr) || !bb) {
+            shotFinish("error the back buffer is not a D3D11 texture (hr 0x%08lX)",
+                       (unsigned long)hr);
+            return;
+        }
+        ID3D11Device* dev = nullptr;
+        bb->GetDevice(&dev);
+        if (!dev) {
+            bb->Release();
+            shotFinish("error the back buffer has no device");
+            return;
+        }
+        dev->GetImmediateContext(&g_shotCtx);
+        hr = shotCopy(dev, g_shotCtx, bb, &g_shotStaging, &g_shotDesc);
+        dev->Release();
+        bb->Release();
+        if (FAILED(hr) || !shotBytesPerPixel((int)g_shotDesc.Format)) {
+            shotDropStaging();
+            shotFinish("error no copy of the back buffer (format %d, hr 0x%08lX)",
+                       (int)g_shotDesc.Format, (unsigned long)hr);
+            return;
+        }
+        g_shotWaits = 0;
+        return;
+    }
+    uint8_t* px = nullptr;
+    size_t pitch = 0;
+    // a second of frames without waiting, then one that waits
+    const UINT flags = ++g_shotWaits > 120 ? 0 : (UINT)D3D11_MAP_FLAG_DO_NOT_WAIT;
+    HRESULT hr = shotRead(g_shotCtx, g_shotStaging, g_shotDesc, flags, &px, &pitch);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+        return;
+    }
+    shotDropStaging();
+    if (FAILED(hr)) {
+        shotFinish("error no read back (hr 0x%08lX)", (unsigned long)hr);
+        return;
+    }
+    ShotWork* w = new (std::nothrow) ShotWork;
+    if (w) {
+        *w = ShotWork{px, pitch, (int)g_shotDesc.Width, (int)g_shotDesc.Height,
+                      (int)g_shotDesc.Format, g_shotJob};
+    }
+    HANDLE t = w ? CreateThread(nullptr, 0, shotEncodeThread, w, 0, nullptr) : nullptr;
+    if (!t) {
+        free(px);
+        delete w;
+        shotFinish("error no encoder thread");
+        return;
+    }
+    CloseHandle(t);
+    InterlockedExchange(&g_shotPending, 0);  // taken; the encoder finishes it
+}
+
+struct SceneCmd {
+    char verb[16];
+    char arg[MAX_PATH];
+};
+static struct {
+    bool on;
+    char dir[MAX_PATH];
+    LONGLONG lastPoll;
+    char id[64];
+    SceneCmd cmds[64];
+    int n, i;
+    bool started;   // the current command has begun
+    LONGLONG t0;    // when it began
+    LONG p0;        // presents then
+    char out[16384];
+    size_t outN;
+} g_scene;
+
+static void sceneInit() {
+    if (!g_cfg.sceneControl) {
+        return;
+    }
+    snprintf(g_scene.dir, sizeof(g_scene.dir), "%sokami_scene\\", g_baseDir);
+    CreateDirectoryA(g_scene.dir, nullptr);
+    char p[MAX_PATH];
+    snprintf(p, sizeof(p), "%sshots", g_scene.dir);
+    CreateDirectoryA(p, nullptr);
+    g_scene.on = true;
+    // tools/scene.py waits for this
+    snprintf(p, sizeof(p), "%sready.txt", g_scene.dir);
+    FILE* f = fopen(p, "w");
+    if (f) {
+        fprintf(f, "pid %lu\nversion %s\nbuilt %s %s\n", GetCurrentProcessId(),
+                OKAMI_HACKFIX_VERSION, __DATE__, __TIME__);
+        fclose(f);
+    }
+    logf("scene: control on, commands from %scmd.txt", g_scene.dir);
+}
+
+// Takes cmd.txt into the queue, if it is there.
+static void sceneLoad() {
+    char p[MAX_PATH];
+    snprintf(p, sizeof(p), "%scmd.txt", g_scene.dir);
+    FILE* f = fopen(p, "rb");
+    if (!f) {
+        return;
+    }
+    static char text[16384];
+    size_t n = fread(text, 1, sizeof(text) - 1, f);
+    fclose(f);
+    DeleteFileA(p);
+    text[n] = 0;
+    snprintf(g_scene.id, sizeof(g_scene.id), "noid");
+    g_scene.n = g_scene.i = 0;
+    g_scene.outN = 0;
+    g_scene.out[0] = 0;
+    g_scene.started = false;
+    for (char* line = strtok(text, "\r\n"); line; line = strtok(nullptr, "\r\n")) {
+        while (*line == ' ' || *line == '\t') {
+            line++;
+        }
+        if (!*line || *line == '#') {
+            continue;
+        }
+        char verb[16] = "";
+        size_t v = 0;
+        while (line[v] && line[v] != ' ' && line[v] != '\t' && v + 1 < sizeof(verb)) {
+            verb[v] = (char)tolower((unsigned char)line[v]);
+            v++;
+        }
+        verb[v] = 0;
+        const char* rest = line + v;
+        while (*rest == ' ' || *rest == '\t') {
+            rest++;
+        }
+        if (!strcmp(verb, "id")) {
+            snprintf(g_scene.id, sizeof(g_scene.id), "%s", rest);
+            continue;
+        }
+        if (g_scene.n < (int)(sizeof(g_scene.cmds) / sizeof(g_scene.cmds[0]))) {
+            SceneCmd& c = g_scene.cmds[g_scene.n++];
+            snprintf(c.verb, sizeof(c.verb), "%s", verb);
+            snprintf(c.arg, sizeof(c.arg), "%s", rest);
+        }
+    }
+    logf("scene: batch %s, %d command(s)", g_scene.id, g_scene.n);
+    if (!g_scene.n) {
+        // nothing to run: answer at once
+        FILE* d;
+        snprintf(p, sizeof(p), "%sdone-%s.txt", g_scene.dir, g_scene.id);
+        if ((d = fopen(p, "w")) != nullptr) {
+            fclose(d);
+        }
+    }
+}
+
+static void sceneWriteDone() {
+    char tmp[MAX_PATH], fin[MAX_PATH];
+    snprintf(tmp, sizeof(tmp), "%sdone-%s.tmp", g_scene.dir, g_scene.id);
+    snprintf(fin, sizeof(fin), "%sdone-%s.txt", g_scene.dir, g_scene.id);
+    FILE* f = fopen(tmp, "w");
+    if (f) {
+        fwrite(g_scene.out, 1, g_scene.outN, f);
+        fclose(f);
+        MoveFileExA(tmp, fin, MOVEFILE_REPLACE_EXISTING);
+    }
+    logf("scene: batch %s done", g_scene.id);
+}
+
+// One step of the current command; true when it is finished, with its result.
+static bool sceneStep(SceneCmd& c, LONGLONG now, char* res, size_t resN) {
+    const bool first = !g_scene.started;
+    if (first) {
+        g_scene.started = true;
+        g_scene.t0 = now;
+        g_scene.p0 = g_presentCount;
+    }
+    const LONGLONG elapsedMs = (now - g_scene.t0) * 1000 / g_qpcFreq;
+    const bool drawIn = g_drawFactor && g_drawDistanceDone == drawDistanceSiteCount();
+    if (!strcmp(c.verb, "dd")) {
+        const int k = atoi(c.arg);
+        if (!drawIn) {
+            snprintf(res, resN, "error dd: the draw distance is not in");
+        } else if (k < 1 || k > 6) {
+            snprintf(res, resN, "error dd %s: 1 to 6", c.arg);
+        } else {
+            InterlockedExchange((volatile LONG*)g_drawFactor, k);
+            g_cfg.drawDistance = k;
+            logf("scene: draw distance x%d", k);
+            fogLog(now, true);
+            snprintf(res, resN, "ok dd %d", k);
+        }
+        return true;
+    }
+    if (!strcmp(c.verb, "fps")) {
+        const int r = atoi(c.arg);
+        if (g_cfg.passthrough) {
+            snprintf(res, resN, "error fps: Passthrough=1");
+        } else if (r != 30 && r != 60 && r != 120) {
+            snprintf(res, resN, "error fps %s: 30, 60 or 120", c.arg);
+        } else if (r == 120 && !g_fpsImmsOk) {
+            snprintf(res, resN, "error fps 120: not offered on this build");
+        } else {
+            setFrameRate(r);
+            logf("scene: %d fps", r);
+            snprintf(res, resN, "ok fps %d", r);
+        }
+        return true;
+    }
+    if (!strcmp(c.verb, "wait")) {
+        const int ms = atoi(c.arg);
+        if (elapsedMs < ms) {
+            return false;
+        }
+        snprintf(res, resN, "ok wait %d", ms);
+        return true;
+    }
+    if (!strcmp(c.verb, "work")) {
+        const int ms = atoi(c.arg);
+        if (first) {
+            workSceneBegin();
+        }
+        if (elapsedMs < ms) {
+            return false;
+        }
+        WorkStats w;
+        workSceneEnd(&w);
+        const double secs = (double)elapsedMs / 1000.0;
+        const LONG hz = g_targetHz;
+        const double slot = 1000.0 / (double)(hz > 0 ? hz : 60);
+        char desc[768];
+        workDescribe(w, slot, desc, sizeof(desc));
+        snprintf(res, resN, "ok work %d ms: %lu frames (%.1f presents/s) at %d fps: %s; draw "
+                 "distance x%d", ms, (unsigned long)w.n,
+                 secs > 0 ? (double)(g_presentCount - g_scene.p0) / secs : 0.0, frameRateNow(),
+                 desc, drawFactorNow());
+        return true;
+    }
+    if (!strcmp(c.verb, "shot")) {
+        if (first || !g_shotJob.path[0]) {
+            if (g_shotPending) {  // a shot that timed out is still in flight
+                if (elapsedMs < 15000) {
+                    return false;
+                }
+                snprintf(res, resN, "error shot: the previous shot never finished");
+                return true;
+            }
+            if (!g_presentPatched) {
+                snprintf(res, resN, "error shot: Present is not hooked (30 fps?)");
+                return true;
+            }
+            char name[96] = "", tr[16] = "auto";
+            int w = 1280;
+            float nits = 203.0f;
+            sscanf(c.arg, "%95s %d %f %15s", name, &w, &nits, tr);
+            for (char* q = name; *q; q++) {
+                if (!isalnum((unsigned char)*q) && *q != '-' && *q != '_' && *q != '.') {
+                    *q = '_';
+                }
+            }
+            if (!name[0]) {
+                snprintf(name, sizeof(name), "shot");
+            }
+            snprintf(g_shotJob.path, sizeof(g_shotJob.path), "%sshots\\%s.png", g_scene.dir,
+                     name);
+            g_shotJob.width = w > 0 ? w : 1280;
+            g_shotJob.paper = nits;
+            g_shotJob.transfer = !_stricmp(tr, "sdr")     ? SHOT_SDR
+                                 : !_stricmp(tr, "pq")    ? SHOT_PQ
+                                 : !_stricmp(tr, "scrgb") ? SHOT_SCRGB
+                                                          : SHOT_AUTO;
+            InterlockedExchange(&g_shotDone, 0);
+            InterlockedExchange(&g_shotPending, 1);
+            return false;
+        }
+        if (g_shotDone) {
+            snprintf(res, resN, "%s", g_shotResult);
+            g_shotJob.path[0] = 0;
+            return true;
+        }
+        if (elapsedMs > 15000) {
+            snprintf(res, resN, "error shot: no frame in 15 s (is the game drawing?)");
+            g_shotJob.path[0] = 0;
+            return true;
+        }
+        return false;
+    }
+    if (!strcmp(c.verb, "fog")) {
+        if (!g_fogEnd) {
+            snprintf(res, resN, "error fog: the fog's addresses are not known");
+        } else {
+            snprintf(res, resN, "ok fog start %.0f end %.0f colour %u %u %u",
+                     (double)*g_fogStart, (double)*g_fogEnd,
+                     g_fogColour[0] ? (unsigned)*g_fogColour[0] : 0u,
+                     g_fogColour[1] ? (unsigned)*g_fogColour[1] : 0u,
+                     g_fogColour[2] ? (unsigned)*g_fogColour[2] : 0u);
+        }
+        return true;
+    }
+    if (!strcmp(c.verb, "pos")) {
+        float p[3];
+        uint8_t st[2];
+        if (playerPos(p, st)) {
+            snprintf(res, resN, "ok pos %.1f %.1f %.1f state %02X %02X", (double)p[0],
+                     (double)p[1], (double)p[2], st[0], st[1]);
+        } else {
+            snprintf(res, resN, "ok pos none");
+        }
+        return true;
+    }
+    if (!strcmp(c.verb, "state")) {
+        int32_t rr[2] = {0, 0};
+        renderResolution(rr);
+        snprintf(res, resN,
+                 "ok state fps %d dd %d presents %ld hooked %d cap %u pace %s workers %s "
+                 "devscan %s mmcss %s priority %ld margin %.2f render %dx%d",
+                 frameRateNow(), drawFactorNow(), (long)g_presentCount, (int)g_presentPatched,
+                 g_engineCapNow, g_paceBefore ? "before" : "after",
+                 g_workerYieldsSleep ? "sleep" : "stock",
+                 !g_devScanWraps ? "none" : g_devScanMuted ? "stock" : "cached",
+                 g_mmcssOurs ? "ours" : "none", (long)g_framePriority,
+                 (double)g_wakeMarginTicks * 1000.0 / (double)g_qpcFreq, rr[0], rr[1]);
+        return true;
+    }
+    if (!strcmp(c.verb, "devscan")) {
+        if (!g_devScanWraps) {
+            snprintf(res, resN, "error devscan: no wrapper (FixDeviceScan=0 or Passthrough)");
+            return true;
+        }
+        if (!_stricmp(c.arg, "stock")) {
+            InterlockedExchange(&g_devScanMuted, 1);
+        } else if (!_stricmp(c.arg, "cached")) {
+            InterlockedExchange(&g_devScanMuted, 0);
+        } else if (c.arg[0]) {
+            snprintf(res, resN, "error devscan %s: stock or cached", c.arg);
+            return true;
+        }
+        const LONGLONG at = g_devChangeAt;
+        snprintf(res, resN,
+                 "ok devscan %s: %ld wrapper(s), %ld scans, %ld listed (%ld devices), change "
+                 "notification %s, %ld changes (the last %.0f s ago)",
+                 g_devScanMuted ? "stock" : "cached", (long)g_devScanWraps, (long)g_devScanCalls,
+                 (long)g_devScanLists, (long)g_devScanItems, g_devNotified ? "on" : "off",
+                 (long)g_devChanges, at ? (double)(qpc() - at) / (double)g_qpcFreq : -1.0);
+        if (c.arg[0]) {
+            logf("scene: device scan %s", g_devScanMuted ? "stock (every scan lists)" : "cached");
+        }
+        return true;
+    }
+    if (!strcmp(c.verb, "fastload")) {
+        if (!g_loadOpen) {
+            snprintf(res, resN, "error fastload: not installed (the loading loop's check failed)");
+            return true;
+        }
+        if (!_stricmp(c.arg, "on") || !_stricmp(c.arg, "off")) {
+            InterlockedExchange(&g_fastLoad, !_stricmp(c.arg, "on") ? 1 : 0);
+            logf("scene: fast loading %s", g_fastLoad ? "on" : "off");
+        } else if (c.arg[0]) {
+            snprintf(res, resN, "error fastload %s: on or off", c.arg);
+            return true;
+        }
+        snprintf(res, resN,
+                 "ok fastload %s: %ld frames run fast so far, %ld of them not shown; open %d "
+                 "done %d area change %d",
+                 g_fastLoad ? "on" : "off", (long)g_fastLoadFrames, (long)g_fastLoadSkipped,
+                 (int)*g_loadOpen, (int)*g_loadDone, (int)((*g_areaChange >> 15) & 1));
+        return true;
+    }
+    if (!strcmp(c.verb, "mmcss")) {
+        const LONG want = !_stricmp(c.arg, "on") ? 1 : !_stricmp(c.arg, "off") ? 0 : -1;
+        if (want < 0) {
+            snprintf(res, resN, "error mmcss %s: on or off", c.arg);
+            return true;
+        }
+        InterlockedExchange(&g_mmcssAsk, want);  // the frame thread applies it next frame
+        snprintf(res, resN, "ok mmcss %s (the frame thread applies it at its next frame)",
+                 want ? "on" : "off");
+        return true;
+    }
+    if (!strcmp(c.verb, "workers")) {
+        if (!g_workerYieldOk[0] && !g_workerYieldOk[1]) {
+            snprintf(res, resN, "error workers: no site passed the check (or Passthrough)");
+            return true;
+        }
+        if (!_stricmp(c.arg, "stock")) {
+            setWorkerYields(false);
+        } else if (!_stricmp(c.arg, "sleep")) {
+            setWorkerYields(true);
+        } else if (c.arg[0]) {
+            snprintf(res, resN, "error workers %s: stock or sleep", c.arg);
+            return true;
+        }
+        logf("scene: worker yields %s", g_workerYieldsSleep ? "1000 us (sleep)" : "10 us (stock)");
+        snprintf(res, resN, "ok workers %s: %u us", g_workerYieldsSleep ? "sleep" : "stock",
+                 g_workerYieldsSleep ? kWorkerYieldSleep : kWorkerYieldStock);
+        return true;
+    }
+    if (!strcmp(c.verb, "limiter")) {
+        if (!_stricmp(c.arg, "stock")) {
+            InterlockedExchange(&g_engineCapMuted, 1);
+        } else if (!_stricmp(c.arg, "loose")) {
+            InterlockedExchange(&g_engineCapMuted, 0);
+        } else if (c.arg[0]) {
+            snprintf(res, resN, "error limiter %s: stock or loose", c.arg);
+            return true;
+        }
+        applyEngineCap();
+        logf("scene: engine limiter %s", g_engineCapMuted ? "stock (at the rate)" : "loose");
+        snprintf(res, resN, "ok limiter %s: cap %u, the patch paces %s Present",
+                 g_engineCapMuted ? "stock" : "loose", g_engineCapNow,
+                 g_paceBefore ? "before" : "after");
+        return true;
+    }
+    if (!strcmp(c.verb, "log")) {
+        logf("scene: %s", c.arg);
+        snprintf(res, resN, "ok log");
+        return true;
+    }
+    snprintf(res, resN, "error unknown command %s", c.verb);
+    return true;
+}
+
+// From the watcher, every pass.
+static void sceneTick(LONGLONG now) {
+    if (!g_scene.on) {
+        return;
+    }
+    if (g_scene.i >= g_scene.n) {
+        if (now - g_scene.lastPoll < g_qpcFreq / 10) {
+            return;
+        }
+        g_scene.lastPoll = now;
+        sceneLoad();
+        if (g_scene.i >= g_scene.n) {
+            return;
+        }
+    }
+    char res[1024] = "";
+    SceneCmd& c = g_scene.cmds[g_scene.i];
+    if (!sceneStep(c, now, res, sizeof(res))) {
+        return;
+    }
+    const size_t len = strlen(res);
+    if (g_scene.outN + len + 2 < sizeof(g_scene.out)) {
+        memcpy(g_scene.out + g_scene.outN, res, len);
+        g_scene.outN += len;
+        g_scene.out[g_scene.outN++] = '\n';
+    }
+    g_scene.i++;
+    g_scene.started = false;
+    if (g_scene.i >= g_scene.n) {
+        sceneWriteDone();
+    }
+}
+
+// Offline, for tools/verify_shots.py: shotConvert on a known frame in each
+// format (white, BT.709 red, linear grey 0.18 and black quarters, HDR at
+// 203 nits white), then the real D3D11 path on a WARP device (a texture with
+// that frame, and a 4x multisampled one cleared to white), each written as
+// a PNG. Writes <outDir>\report.txt: `<case> <quarter> R G B` lines.
+extern "C" __declspec(dllexport) int OkamiShotSelfTest(const char* outDir) {
+    char path[MAX_PATH];
+    snprintf(path, sizeof(path), "%s\\report.txt", outDir);
+    FILE* rep = fopen(path, "w");
+    if (!rep) {
+        return 1;
+    }
+    const int SW = 64, SH = 32, DW = 32, DH = 16;
+    // the quarters, linear BT.709 relative to white
+    const float quarter[4][3] = {{1, 1, 1}, {1, 0, 0}, {0.18f, 0.18f, 0.18f}, {0, 0, 0}};
+    const char* qname[4] = {"white", "red", "grey", "black"};
+    auto quarterOf = [&](int x, int y) { return (y < SH / 2 ? 0 : 2) + (x < SW / 2 ? 0 : 1); };
+    auto to2020 = [](const float c[3], float o[3]) {
+        o[0] = 0.627404f * c[0] + 0.329283f * c[1] + 0.043313f * c[2];
+        o[1] = 0.069097f * c[0] + 0.919540f * c[1] + 0.011362f * c[2];
+        o[2] = 0.016391f * c[0] + 0.088013f * c[1] + 0.895595f * c[2];
+    };
+    auto halfOf = [](float v) -> uint16_t {  // positive normal values only
+        if (v <= 0.0f) {
+            return 0;
+        }
+        uint32_t f;
+        memcpy(&f, &v, 4);
+        const int e = (int)((f >> 23) & 0xFF) - 127 + 15;
+        uint32_t m = (f >> 13) & 0x3FF;
+        if ((f >> 12) & 1) {  // round half up
+            m++;
+        }
+        int ee = e;
+        if (m == 0x400) {
+            m = 0;
+            ee++;
+        }
+        return (uint16_t)((ee << 10) | m);
+    };
+    struct Case {
+        const char* name;
+        int fmt, transfer;
+    };
+    const Case cases[] = {{"bgra8", 87, SHOT_AUTO}, {"rgba8srgb", 29, SHOT_AUTO},
+                          {"pq", 24, SHOT_AUTO},    {"sdr10", 24, SHOT_SDR},
+                          {"scrgb", 10, SHOT_AUTO}};
+    std::vector<uint8_t> pqFrame;
+    int failures = 0;
+    for (const Case& cs : cases) {
+        const size_t bpp = shotBytesPerPixel(cs.fmt);
+        std::vector<uint8_t> src(bpp * SW * SH);
+        for (int y = 0; y < SH; y++) {
+            for (int x = 0; x < SW; x++) {
+                const float* c = quarter[quarterOf(x, y)];
+                uint8_t* p = &src[bpp * ((size_t)y * SW + x)];
+                const int t = shotResolveTransfer(cs.fmt, cs.transfer);
+                if (bpp == 4 && shotKindOf(cs.fmt) != SHOT_RGB10A2) {
+                    uint8_t s8[3];
+                    for (int i = 0; i < 3; i++) {
+                        s8[i] = (uint8_t)(linearToSrgb(c[i]) * 255.0f + 0.5f);
+                    }
+                    const bool bgr = shotKindOf(cs.fmt) == SHOT_BGRA8;
+                    p[0] = bgr ? s8[2] : s8[0];
+                    p[1] = s8[1];
+                    p[2] = bgr ? s8[0] : s8[2];
+                    p[3] = 255;
+                } else if (bpp == 4) {
+                    float o[3];
+                    uint32_t code[3];
+                    if (t == SHOT_PQ) {
+                        to2020(c, o);
+                        for (int i = 0; i < 3; i++) {
+                            code[i] = (uint32_t)(nitsToPq(o[i] * 203.0f) * 1023.0f + 0.5f);
+                        }
+                    } else {
+                        for (int i = 0; i < 3; i++) {
+                            code[i] = (uint32_t)(linearToSrgb(c[i]) * 1023.0f + 0.5f);
+                        }
+                    }
+                    const uint32_t v = code[0] | (code[1] << 10) | (code[2] << 20) | (3u << 30);
+                    memcpy(p, &v, 4);
+                } else {
+                    uint16_t h[4];
+                    for (int i = 0; i < 3; i++) {
+                        h[i] = halfOf(c[i] * 203.0f / 80.0f);
+                    }
+                    h[3] = halfOf(1.0f);
+                    memcpy(p, h, 8);
+                }
+            }
+        }
+        if (!strcmp(cs.name, "pq")) {
+            pqFrame = src;
+        }
+        std::vector<uint8_t> out((size_t)DW * DH * 3);
+        char why[160] = "";
+        if (!shotConvert(src.data(), SW, SH, bpp * SW, cs.fmt, cs.transfer, 203.0f, out.data(), DW,
+                         DH, why, sizeof(why))) {
+            fprintf(rep, "FAIL convert %s: %s\n", cs.name, why);
+            failures++;
+            continue;
+        }
+        for (int q = 0; q < 4; q++) {
+            const int ox = (q & 1) ? DW * 3 / 4 : DW / 4, oy = (q & 2) ? DH * 3 / 4 : DH / 4;
+            const uint8_t* p = &out[3 * ((size_t)oy * DW + ox)];
+            fprintf(rep, "convert %s %s %u %u %u\n", cs.name, qname[q], p[2], p[1], p[0]);
+        }
+        snprintf(path, sizeof(path), "%s\\%s.png", outDir, cs.name);
+        if (!shotWritePng(path, out.data(), DW, DH, why, sizeof(why))) {
+            fprintf(rep, "FAIL png %s: %s\n", cs.name, why);
+            failures++;
+        } else {
+            fprintf(rep, "png %s %dx%d\n", cs.name, DW, DH);
+        }
+    }
+
+    // the D3D11 path, on WARP
+    HMODULE d3d = LoadLibraryA("d3d11.dll");
+    PFN_D3D11_CREATE_DEVICE create =
+        d3d ? (PFN_D3D11_CREATE_DEVICE)(void*)GetProcAddress(d3d, "D3D11CreateDevice") : nullptr;
+    ID3D11Device* dev = nullptr;
+    ID3D11DeviceContext* ctx = nullptr;
+    HRESULT hr = create ? create(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+                                 D3D11_SDK_VERSION, &dev, nullptr, &ctx)
+                        : E_FAIL;
+    if (FAILED(hr) || !dev || !ctx) {
+        fprintf(rep, "FAIL d3d no WARP device (hr 0x%08lX)\n", (unsigned long)hr);
+        failures++;
+    } else {
+        for (int pass = 0; pass < 2; pass++) {
+            const bool msaa = pass == 1;
+            D3D11_TEXTURE2D_DESC td = {};
+            td.Width = SW;
+            td.Height = SH;
+            td.MipLevels = 1;
+            td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
+            td.SampleDesc.Count = msaa ? 4 : 1;
+            td.Usage = D3D11_USAGE_DEFAULT;
+            td.BindFlags = msaa ? D3D11_BIND_RENDER_TARGET : D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SUBRESOURCE_DATA init = {pqFrame.data(), (UINT)(4 * SW), 0};
+            ID3D11Texture2D* tex = nullptr;
+            hr = dev->CreateTexture2D(&td, msaa ? nullptr : &init, &tex);
+            const char* name = msaa ? "d3d_msaa" : "d3d_pq";
+            if (FAILED(hr) || !tex) {
+                fprintf(rep, "FAIL %s texture (hr 0x%08lX)\n", name, (unsigned long)hr);
+                failures++;
+                continue;
+            }
+            if (msaa) {  // cleared to the PQ code of 203 nits white
+                ID3D11RenderTargetView* rtv = nullptr;
+                if (SUCCEEDED(dev->CreateRenderTargetView(tex, nullptr, &rtv)) && rtv) {
+                    const float code = (float)(uint32_t)(nitsToPq(203.0f) * 1023.0f + 0.5f) / 1023.0f;
+                    const float clear[4] = {code, code, code, 1.0f};
+                    ctx->ClearRenderTargetView(rtv, clear);
+                    rtv->Release();
+                }
+            }
+            ID3D11Texture2D* staging = nullptr;
+            D3D11_TEXTURE2D_DESC desc;
+            hr = shotCopy(dev, ctx, tex, &staging, &desc);
+            uint8_t* px = nullptr;
+            size_t pitch = 0;
+            if (SUCCEEDED(hr)) {
+                hr = shotRead(ctx, staging, desc, 0, &px, &pitch);
+            }
+            if (staging) {
+                staging->Release();
+            }
+            tex->Release();
+            if (FAILED(hr) || !px) {
+                fprintf(rep, "FAIL %s copy or read back (hr 0x%08lX)\n", name, (unsigned long)hr);
+                failures++;
+                continue;
+            }
+            std::vector<uint8_t> out((size_t)DW * DH * 3);
+            char why[160] = "";
+            if (!shotConvert(px, SW, SH, pitch, (int)desc.Format, SHOT_AUTO, 203.0f, out.data(),
+                             DW, DH, why, sizeof(why))) {
+                fprintf(rep, "FAIL %s convert: %s\n", name, why);
+                failures++;
+            } else {
+                for (int q = 0; q < 4; q++) {
+                    const int ox = (q & 1) ? DW * 3 / 4 : DW / 4,
+                              oy = (q & 2) ? DH * 3 / 4 : DH / 4;
+                    const uint8_t* p = &out[3 * ((size_t)oy * DW + ox)];
+                    fprintf(rep, "convert %s %s %u %u %u\n", name, msaa ? "white" : qname[q],
+                            p[2], p[1], p[0]);
+                }
+                snprintf(path, sizeof(path), "%s\\%s.png", outDir, name);
+                if (shotWritePng(path, out.data(), DW, DH, why, sizeof(why))) {
+                    fprintf(rep, "png %s %dx%d\n", name, DW, DH);
+                } else {
+                    fprintf(rep, "FAIL png %s: %s\n", name, why);
+                    failures++;
+                }
+            }
+            free(px);
+        }
+        ctx->Release();
+        dev->Release();
+    }
+    fprintf(rep, "%s %d failure(s)\n", failures ? "FAIL" : "DONE", failures);
+    fclose(rep);
+    return failures ? 1 : 0;
+}
+
 // ---------------------------------------------------------------------------
 // Watcher thread
 // ---------------------------------------------------------------------------
@@ -10529,6 +14470,8 @@ static DWORD WINAPI watcherThread(LPVOID) {
         logf("PASSTHROUGH: F9 and the A/B keys are inert -- there is nothing installed"
              " for them to toggle, so they log nothing rather than implying they did.");
     } else {
+        // first: ahead of the game's first resolution
+        installNativeResolution();
         installTaskGate();
         installSlotGates();
         checkFpsImms();
@@ -10552,6 +14495,9 @@ static DWORD WINAPI watcherThread(LPVOID) {
         installWorldAnims();
         installTaskWaits();
         installDrawDistance();
+        installWorkerYields();
+        installSkipIntro();
+        installFastLoad();
     }
     installHarnessHook();
     installLoadingWatch();
@@ -10562,6 +14508,7 @@ static DWORD WINAPI watcherThread(LPVOID) {
     nearLogPool("after the installs");
     noteInstallProblems();
     startOverlayWindow();
+    sceneInit();
 
     g_fps60 = (!g_cfg.passthrough && g_cfg.defaultFps != 30) ? 1 : 0;
     // Fps120=1 with DefaultFps=60 is the development-era way to start at 120
@@ -10631,6 +14578,7 @@ static DWORD WINAPI watcherThread(LPVOID) {
     double speedRing[10] = {0};   // 10 samples of 100 ms = the last second
     int speedIdx = 0;
     bool keyWasDown = false;
+    bool drawKeyWasDown = false;
     bool markKeyWasDown = false;
     bool setKeyWasDown = false;
     bool speedKeyWasDown = false;
@@ -10655,13 +14603,9 @@ static DWORD WINAPI watcherThread(LPVOID) {
             } else if (down && !keyWasDown && (!g_cfg.requireFocus || gameHasFocus())) {
                 // 30 -> 60 -> 120 -> 30; 120 only where the game's immediates
                 // are the ones checkFpsImms knows (else 60 -> 30)
-                int rung = !g_fps60 ? 30 : (g_fast120 && g_fpsImmsOk) ? 120 : 60;
+                int rung = frameRateNow();
                 int next = rung == 30 ? 60 : (rung == 60 && g_fpsImmsOk) ? 120 : 30;
-                InterlockedExchange(&g_fast120, next == 120 ? 1 : 0);
-                if ((next != 30) != (g_fps60 != 0)) {
-                    InterlockedExchange(&g_fps60, next != 30 ? 1 : 0);
-                    applyFpsMode(true);
-                }
+                setFrameRate(next);
                 // the ladder follows g_fast120 below, in this same pass
                 char note[96];
                 snprintf(note, sizeof(note), "Okami HD: %d fps%s", next,
@@ -10682,6 +14626,13 @@ static DWORD WINAPI watcherThread(LPVOID) {
                 }
             }
             keyWasDown = down;
+        }
+        if (g_cfg.drawKeyVk) {
+            bool down = (GetAsyncKeyState((int)g_cfg.drawKeyVk) & 0x8000) != 0;
+            if (down && !drawKeyWasDown && (!g_cfg.requireFocus || gameHasFocus())) {
+                cycleDrawDistance();
+            }
+            drawKeyWasDown = down;
         }
         if (g_cfg.fixToggleVk && !g_cfg.passthrough) {
             bool down = (GetAsyncKeyState((int)g_cfg.fixToggleVk) & 0x8000) != 0;
@@ -10905,6 +14856,7 @@ static DWORD WINAPI watcherThread(LPVOID) {
             }
         }
         applyFpsLadder(g_fast120 && g_fps60 != 0);
+        applyEngineCap();
         updateIntegerSkips();
         updateDayClock();
         updateSpeedFix();
@@ -10916,6 +14868,12 @@ static DWORD WINAPI watcherThread(LPVOID) {
         updateFrameClockGates();
         updateSlowFrame();
         updateConstPools();
+        paceLog(qpc());
+        workLog(qpc(), false);
+        fogLog(qpc(), false);
+        renderResolutionLog();
+        nativeLabelPoll();
+        sceneTick(qpc());
         // after every mode change, once all of the above have settled, say what
         // is actually armed -- a log that shows a toggle but not its outcome is
         // how a muted fix survived a whole session unnoticed
@@ -11096,7 +15054,18 @@ extern "C" __declspec(dllexport) HRESULT WINAPI DirectInput8Create(
     if (!g_realDirectInput8Create) {
         return E_FAIL;  // DIERR_GENERIC equivalent; init logged the cause
     }
-    return g_realDirectInput8Create(hinst, version, riidltf, ppvOut, punkOuter);
+    const HRESULT hr = g_realDirectInput8Create(hinst, version, riidltf, ppvOut, punkOuter);
+    // the engine's device scan, answered from a list (see "The engine's
+    // device scan"): only the wide interface flower_kernel asks for
+    if (SUCCEEDED(hr) && ppvOut && *ppvOut && !punkOuter && g_cfg.fixDeviceScan &&
+        !g_cfg.passthrough && IsEqualGUID(riidltf, kIidDirectInput8W)) {
+        void* w = devScanWrap(*ppvOut);
+        if (w) {
+            *ppvOut = w;
+            devNotifyStart();
+        }
+    }
+    return hr;
 }
 
 // ---------------------------------------------------------------------------
@@ -11237,6 +15206,14 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
 #endif
             if (g_timePeriodSet) {
                 timeEndPeriod(1);
+            }
+            // At process exit (reserved set) the other threads are gone, and one
+            // may have died inside logf holding g_logLock or the log FILE's own
+            // lock (fclose takes it): waiting on either would hang the exit.
+            // logf flushes every line, so the file is complete; Windows closes
+            // it. Only an early unload (FreeLibrary) closes it here.
+            if (reserved) {
+                break;
             }
             AcquireSRWLockExclusive(&g_logLock);
             if (g_log) {

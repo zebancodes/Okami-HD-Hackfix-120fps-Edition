@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Check which script F3 runs for every shape of [Harness] Step<n> in okami.ini.
+"""Check which script F3 runs for every shape of [Harness] Step<n> in the ini.
 
 Loads the built DLL into this process and calls its OkamiHarnessScriptSelfTest
-export -- the real harnessLoadScript(), reading a real okami.ini through
-GetPrivateProfileString -- once per case, all in one process so that a custom
-script left over from an earlier case would show:
+export -- the real harnessLoadScript(), reading a real ini through
+GetPrivateProfileString, the one the config comes from (okami_hackfix.ini,
+else okami.ini) -- once per case, all in one process so that a custom script
+left over from an earlier case would show:
 
   no Step keys           the built-in script, its normal length
   a valid custom script  exactly its steps, its length
@@ -12,6 +13,9 @@ script left over from an earlier case would show:
   action (first or later), a zero length
                          the complete built-in script, identical to the
                          first case: nothing of the custom steps survives
+  a script in okami_hackfix.ini, alone or beside another one in okami.ini
+                         exactly its steps (until 2026-11-27 only okami.ini
+                         was read, and the built-in script ran)
 
 The built-in script is also checked against kHarnessDefault in the source.
 
@@ -41,7 +45,10 @@ CASES = [
     ("unknown action on the first step", ["300,0,1,fly,oops"], "builtin"),
     ("zero-length step after a valid one", VALID[:1] + ["0,0,1,none,nothing"], "builtin"),
     ("valid custom script again, after the failures", VALID, "custom"),
+    ("valid custom script in okami_hackfix.ini", VALID, "custom", "okami_hackfix.ini"),
+    ("okami_hackfix.ini's script over okami.ini's", VALID, "custom", "both"),
 ]
+OTHER = ["700,1,0,none,the okami.ini script"]  # beside okami_hackfix.ini's: never chosen
 
 
 def builtin_from_source():
@@ -75,13 +82,19 @@ def main():
 
     builtin = builtin_from_source()
     results, fails = {}, 0
-    for k, (name, steps, want) in enumerate(CASES):
+    for k, case in enumerate(CASES):
+        name, steps, want = case[:3]
+        where = case[3] if len(case) > 3 else "okami.ini"
         d = os.path.join(work, "case%d" % k)
         os.makedirs(d)
-        with open(os.path.join(d, "okami.ini"), "w") as f:
-            f.write("[Harness]\nHarness=1\n")
-            for i, s in enumerate(steps):
-                f.write("Step%d=%s\n" % (i + 1, s))
+        files = ({"okami.ini": steps} if where == "okami.ini" else
+                 {"okami_hackfix.ini": steps} if where == "okami_hackfix.ini" else
+                 {"okami_hackfix.ini": steps, "okami.ini": OTHER})
+        for fname, fsteps in files.items():
+            with open(os.path.join(d, fname), "w") as f:
+                f.write("[Harness]\nHarness=1\n")
+                for i, s in enumerate(fsteps):
+                    f.write("Step%d=%s\n" % (i + 1, s))
         rc = fn(d.encode("mbcs"), d.encode("mbcs"))
         if rc != 0:
             print("FAIL %s: self-test returned %d" % (name, rc))

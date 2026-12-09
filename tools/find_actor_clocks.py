@@ -66,6 +66,7 @@ from capstone import x86_const as X
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gen_turn_callers as gtc  # noqa: E402
+import event_counters as ec  # noqa: E402
 
 SPEED, FACTOR = 0x1080, 0xF54
 WINDOW = 12
@@ -421,7 +422,8 @@ class Steps:
                 op = next((o for o in i.operands if o.type == X.X86_OP_MEM), None)
                 if op is None or op.mem.disp != SPEED or op.mem.index or \
                         not op.mem.base or op.mem.base == X.X86_REG_RIP or \
-                        not op.access & capstone.CS_AC_READ or a in self.clocks:
+                        not op.access & capstone.CS_AC_READ or a in self.clocks or \
+                        a in ec.NOT_PACED:
                     continue
                 kind, disp, stores, why = self.prove(a)
                 if why:
@@ -462,6 +464,8 @@ def sites(img=None, secs=None):
     roots, starts, _e = gtc.pdata_roots(img, secs)
     rows = []
     for rva, kind, text, d, load, store in Sweep(img, secs).run():
+        if rva in ec.NOT_PACED:
+            continue
         k = bisect.bisect_right(starts, rva) - 1
         fn = roots[starts[k]][0] if k >= 0 else 0
         who = " ".join(w for w in own.get("%X" % store, "").split() if not w.startswith("+"))

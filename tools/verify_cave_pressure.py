@@ -17,10 +17,14 @@ before main.dll):
     the system's version.dll; a DONT_RESOLVE_DLL_REFERENCES mapping gets no
     notification) has the first chunk, 1 MB, reserved within its reach;
 then main.dll mapped without running it:
-  * roomy: the watcher's 18 requests in order, all in one 1 MB chunk;
+  * roomy: the watcher's 18 requests in order, all in one 1 MB chunk (the
+    sizes are the installs' own: the timers' tables, the generated pools);
   * crowded: the address space within reach filled but for --leave single
     64 KB granules spread through it (9, what the reboot left), and the same
-    requests: every one handed out;
+    requests. With the first chunk reserved before, as the loader's
+    notification does when main.dll is mapped: every one handed out.
+    Without it: every one a granule holds; the world anims' pool (292 KB)
+    is noted as needing the first chunk;
   * each time: in reach of every byte of the image both ways, page-aligned,
     zeroed, apart, within a rel32 of each other, each chunk a granule clear of
     the image; a block given back (a rollback) and asked for again comes back

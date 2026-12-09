@@ -12,6 +12,11 @@ python = ">=3.11,<4"
 pefile = ">=2023.2.7"
 capstone = ">=5.0.1"
 
+# The suite's emulation checks (verify_shadow_mode.py and nine others) import
+# unicorn; its Python bindings come from PyPI.
+[feature.analysis.pypi-dependencies]
+unicorn = ">=2.0.1"
+
 [feature.build.dependencies]
 ninja = ">=1.12.1,<2"
 cmake = ">=3.31.6,<4"

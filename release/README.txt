@@ -1,4 +1,4 @@
-Okami HD High-FPS Patch 1.0.4
+Okami HD High-FPS Patch 1.0.5
 =============================
 
 Runs the Steam version of Okami HD at 60 or 120 fps instead of its fixed
@@ -59,15 +59,24 @@ The file in this zip lists the settings, with their defaults:
   SyncInterval   0 = the patch paces frames (best with VRR); 1 = wait for
                  the display's refresh, for a fixed-rate display in a window
   DrawDistance   1 = as shipped; 2 to 6 = draw scenery and objects that many
-                 times farther (costs frame time)
+                 times farther (costs frame time; the area's fog still hides
+                 what is past its end). 2 is recommended: it brings in the
+                 grass, scenery and objects that otherwise pop in near you
+  DrawDistanceKey  a key that cycles DrawDistance 1 to 6 in game, with a
+                 notice, and saves it (None by default)
+  SkipIntro      1 = skip the logos at the start (default); 0 = show them
+  FastLoading    1 = loading screens last only as long as the loading
+                 takes (default); 0 = at the frame rate
+  NativeResolution  1 = above 4K, the highest resolution is your display's
+                 own (default); 0 = 3840 x 2160 at most, as shipped
   ProxyDll       another mod's DINPUT8.dll to load as well (see below)
 
 
 Other mods
 ----------
 
-ReShade (and its add-ons) and the Steam overlay work alongside the
-patch.
+ReShade (and its add-ons, ReLimiter included) and the Steam overlay work
+alongside the patch.
 
 If another mod also comes as a DINPUT8.dll, rename that mod's file (for
 example to dinput8_other.dll), put both files in the game folder, and set

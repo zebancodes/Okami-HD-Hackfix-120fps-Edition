@@ -23,6 +23,8 @@ import event_counters as ec
 
 def main():
     sites = ec.timer_sites()
+    all_paced = dict(sites)
+    all_paced.update(ec.all_world_sites())
     gated = ec.event_gated(sites, callers=ec.CALLERS, strict=True)
     problems = []
     for rva, (why, test) in sorted(gated.items()):
@@ -30,9 +32,9 @@ def main():
             problems.append("%06X (%s) is paced but counts events: %s at %06X"
                             % (rva, sites[rva], why, test))
     for rva in sorted(ec.NOT_PACED):
-        if rva in sites:
+        if rva in all_paced:
             problems.append("%06X (%s) is paced but event_counters.NOT_PACED lists it: %s"
-                            % (rva, sites[rva], ec.NOT_PACED[rva]))
+                            % (rva, all_paced[rva], ec.NOT_PACED[rva]))
     stale = [rva for rva in ec.STILL_PACED if rva not in gated]
     print("%d paced integer sites, %d behind an event edge (%d reviewed and left paced)"
           % (len(sites), len(gated), sum(1 for r in gated if r in ec.STILL_PACED)))

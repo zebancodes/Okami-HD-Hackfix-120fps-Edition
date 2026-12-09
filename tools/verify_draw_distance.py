@@ -3,9 +3,10 @@
 
 A placed model (cModel and every class under it) is drawn while its view
 depth is at most its limit +D72 (a signed word), and fades out over the last
-+D74 of that. DrawDistance = k multiplies the limit at the eight places that
-decide drawing, fading and updating; the source says why the ten other
-readers stay as shipped.
++D74 of that. DrawDistance = k multiplies the limit at the seven places that
+decide drawing, fading and updating; the source says why the eleven other
+readers stay as shipped. The factor is data (DrawDistanceKey changes it in
+game), so step 4 runs every k from the one install.
 
 1. Census: every instruction in .text that reads a memory operand covering
    +D72 (any base but rip and rsp), or takes the address of the block around
@@ -31,8 +32,16 @@ readers stay as shipped.
    at 0x7FFF); for the compares: the shipped compare of ax against the limit
    times k, clamped to a signed word.
 
+5. Fog: the two floats the `fog:` log lines read are the area's fog start and
+   end. 3E3CD3 and 3E3CDB load them (movss xmm3 / xmm4 from rip) into the fog
+   constants, 3E3CE3 subtracts the start from the end, and 20C869, the game's
+   own skip of multi-part models past the fog, compares the view depth with
+   the second. dinput8_proxy.cpp (findFog) takes the addresses from those two
+   loads.
+
     .venv/Scripts/python tools/verify_draw_distance.py
     --break factor   the reference uses k + 1 and must FAIL
+    --break fog      expects 20C869 to read 4 bytes past the fog's end; must FAIL
 """
 import argparse
 import ctypes
@@ -72,6 +81,8 @@ KEPT = {
     0x207F21: "the fade width's setup: +D74 = 150 where the limit is 1000 or more",
     0x21BF18: "an ambient sound's timer, run while in range",
     0x21C04F: "an ambient sound's timer, run while in range",
+    0x227A45: "ut90's sound range: +110A only starts, switches and stops its looping sound "
+              "0x2A8 (198670 stops, 1989F0 plays; scaled until 2026-11-26)",
     0x22C673: "a radius handed to 493980 with a position (+1110): an activity range",
     0x22DA94: "the same radius",
     0x2FE54C: "a horizontal distance at which a sound is stopped (198670)",
@@ -178,7 +189,7 @@ def run(mu, start, stop, regs, limit):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--dll", default=os.path.join(ROOT, ".build", "bin", "dinput8.dll"))
-    ap.add_argument("--break", dest="broken", choices=("factor",))
+    ap.add_argument("--break", dest="broken", choices=("factor", "fog"))
     args = ap.parse_args()
     problems = []
     sites, orig = table()
@@ -336,6 +347,52 @@ def main():
                                                                          ", ".join(bad)))
                     break
     print("4. emulation: %d runs over the %d sites (k = 1..6)" % (runs, len(sites)))
+
+    # 5. the fog the log lines read
+    def one(at):
+        return next(md.disasm(bytes(img[at:at + 16]), at))
+
+    def rip_target(i, n):
+        op = i.operands[n] if len(i.operands) > n else None
+        if op is None or op.type != X.X86_OP_MEM or op.mem.base != X.X86_REG_RIP:
+            return None
+        return i.address + i.size + op.mem.disp
+
+    fog = {}
+    for at, reg in ((0x3E3CD3, "xmm3"), (0x3E3CDB, "xmm4")):
+        i = one(at)
+        t = rip_target(i, 1)
+        if i.mnemonic != "movss" or i.reg_name(i.operands[0].reg) != reg or t is None:
+            problems.append("main+%X is %s %s, not movss %s, [rip+d]" % (at, i.mnemonic, i.op_str,
+                                                                        reg))
+            continue
+        if bytes(img[at:at + 4]) != (b"\xf3\x0f\x10\x1d" if reg == "xmm3" else b"\xf3\x0f\x10\x25"):
+            problems.append("main+%X: not the bytes findFog checks" % at)
+        fog[reg] = t
+    if len(fog) == 2:
+        start, end = fog["xmm3"], fog["xmm4"]
+        if end != start + 4:
+            problems.append("the fog's end (%X) is not the float after its start (%X)" % (end, start))
+        i = one(0x3E3CE3)
+        if "%s %s" % (i.mnemonic, i.op_str) != "subss xmm4, xmm3":
+            problems.append("main+3E3CE3 is %s %s, not the fog's end - start" % (i.mnemonic,
+                                                                                 i.op_str))
+        i = one(0x20C869)
+        want = end + 4 if args.broken == "fog" else end
+        if i.mnemonic != "comiss" or rip_target(i, 1) != want:
+            problems.append("main+20C869 (%s %s) does not compare the view depth with %X" % (
+                i.mnemonic, i.op_str, want))
+        # the colour, for the scene control's `fog`: the three bytes before
+        # the start's float, each loaded by a movzx eax, byte [rip+d]
+        for n, at in enumerate((0x3E3CCC, 0x3E3D03, 0x3E3D1A)):
+            i = one(at)
+            if (bytes(img[at:at + 3]) != b"\x0f\xb6\x05" or
+                    rip_target(i, 1) != start - 12 + n):
+                problems.append("main+%X (%s %s) is not the fog colour's byte %d at %X" % (
+                    at, i.mnemonic, i.op_str, n, start - 12 + n))
+        print("5. fog: start main+%X, end main+%X, loaded at 3E3CD3/3E3CDB, end - start at "
+              "3E3CE3, the end compared at 20C869, the colour's bytes at %X..%X" % (
+                  start, end, start - 12, start - 10))
 
     for p in problems[:20]:
         print("   PROBLEM " + p)

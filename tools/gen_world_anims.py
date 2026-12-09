@@ -1870,6 +1870,18 @@ MANIFEST = [
     ("actor", "argscale", 0x26B948, "movaps xmm7, xmm2", None,
      "the same: 3 degrees x k x speed a tick (xmm2), copied to xmm7 for the pitch's "
      "clamp"),
+    # --- em16's parts (26B160): mode 4's Euler loop and mode 1's homing forward step
+    ("actor", "dst", 0x26B252, "movss xmm2, dword ptr [rsi + 0x1080]", ("scale", 0x26B26B),
+     "em16 part (26B160 mode 4): pos += vel x speed a tick (cVec::operator*(float), +=)"),
+    ("actor", "dst", 0x26B27E, "movss xmm2, dword ptr [rsi + 0x1080]", ("scale", 0x26B28F),
+     "the same: vel += acc x speed a tick"),
+    ("actor", "root", 0x26B2A2, "movss xmm1, dword ptr [rdi + 0x40]", None,
+     "the same: vel *= the part's damping +40 a tick (cVec::operator*=(float)): f^(1/N)"),
+    ("actor", "dst", 0x26B2B1, "movss xmm2, dword ptr [rsi + 0x1080]", ("scale", 0x26B2C2),
+     "the same: second pos += vel x speed step after damping"),
+    ("actor", "dstarg", 0x26B80C, "mulss xmm3, dword ptr [rsi + 0x1080]", 0x26B814,
+     "em16 part (26B160 mode 1): forward homing step (50 x k x speed) into cVec for "
+     "cMatrix::Apply"),
     ("actor", "count", 0x26F11B, "mov byte ptr [rbx + 0x1136], al", None,
      "em27/em29 update (26F030): the slot-8 effect spawner, one every 3 ticks"),
     ("actor", "lin", 0x272F12, "addss xmm0, dword ptr [rip + 0x3feefa]", (0x671E14, 2.0),
@@ -1922,6 +1934,9 @@ MANIFEST = [
     ("actor", "blend", 0x2829E7, "mulss xmm1, dword ptr [rip + 0x3ef415]",
      (0x671E04, 0.10000000149011612),
      "the same toward 0.25"),
+    ("actor", "dstarg", 0x281E99, "mulss xmm3, dword ptr [r14 + 0x1080]", 0x281EA2,
+     "em2d part (281AE0 mode 1): forward homing step (42 x k x speed) into cVec for "
+     "cMatrix::Apply"),
     ("actor", "argscale", 0x283715, "movaps xmm6, xmm3", None,
      "em2d joint turn (2836F0, as em16's 26B920): the limit in xmm3 (degrees x k a "
      "tick), copied to xmm6 for the heading's clamp"),
@@ -1973,6 +1988,20 @@ MANIFEST = [
     ("actor", "root", 0x29B613, "movss xmm1, dword ptr [rdi + 0x40]", None,
      "the same: vel *= the part's damping +40 a tick (cVec::operator*=(float)): "
      "f^(1/N)"),
+    ("actor", "dst", 0x29B7CF, "movss xmm2, dword ptr [rsi + 0x1080]", ("scale", 0x29B7DF),
+     "em52 part (29B300 mode 2): pos += vel x speed a tick (cVec::operator*(float), +=)"),
+    ("actor", "dst", 0x29B7F2, "movss xmm2, dword ptr [rsi + 0x1080]", ("scale", 0x29B802),
+     "the same: vel += acc x speed a tick"),
+    ("actor", "root", 0x29B815, "movss xmm1, dword ptr [rdi + 0x40]", None,
+     "the same: vel *= the part's damping +40 a tick (cVec::operator*=(float)): f^(1/N)"),
+    ("actor", "dst", 0x29BA24, "movss xmm2, dword ptr [rsi + 0x1080]", ("scale", 0x29BA34),
+     "em52 part (29B300 mode 3): pos += vel x speed a tick (cVec::operator*(float), +=)"),
+    ("actor", "dst", 0x29BA47, "movss xmm2, dword ptr [rsi + 0x1080]", ("scale", 0x29BA57),
+     "the same: vel += acc x speed a tick"),
+    ("actor", "root", 0x29BA6A, "movss xmm1, dword ptr [rdi + 0x40]", None,
+     "the same: vel *= the part's damping +40 a tick (cVec::operator*=(float)): f^(1/N)"),
+    ("actor", "scaledadd", 0x29BBD0, "call qword ptr [rip + 0x3d522a]", None,
+     "the same: while Galestorm is active, vel += rotated (0, 0, 0.8) a tick; scale by s"),
     ("actor", "srcx", 0x29D487, "subss xmm1, dword ptr [rcx + 0x1080]", None,
      "em56 slot 49 (29D3B0): y -= speed a tick while above the band 60 over its ground"),
     ("actor", "srcx", 0x29EB4E, "subss xmm1, dword ptr [rcx + 0x1080]", None,
@@ -1992,6 +2021,25 @@ MANIFEST = [
      "em60 (2B4120, from its slot 25 every tick): +1560 -= 1 a tick while above 0"),
     ("actor", "count", 0x2B4152, "mov dword ptr [rcx + 0x11b4], eax", None,
      "the same: +11B4 -= 1 a tick while not below 0"),
+    ("actor", "dstarg", 0x2B4B40, "mulss xmm3, dword ptr [rbp + 0x1080]", 0x2B4B48,
+     "em60 part (2B4800 mode 1): forward homing step (45 x k x speed) into cVec for "
+     "cMatrix::Apply"),
+    ("actor", "dst", 0x2B4CFD, "movss xmm2, dword ptr [rbp + 0x1080]", ("scale", 0x2B4D0E),
+     "em60 part (2B4800 mode 4): pos += vel x speed a tick (cVec::operator*(float), +=)"),
+    ("actor", "dst", 0x2B4D21, "movss xmm2, dword ptr [rbp + 0x1080]", ("scale", 0x2B4D32),
+     "the same: vel += acc x speed a tick"),
+    ("actor", "root", 0x2B4D45, "movss xmm1, dword ptr [rsi + 0x40]", None,
+     "the same: vel *= the part's damping +40 a tick (cVec::operator*=(float)): f^(1/N)"),
+    ("actor", "dst", 0x2B4D54, "movss xmm2, dword ptr [rbp + 0x1080]", ("scale", 0x2B4D65),
+     "the same: second pos += vel x speed step after damping"),
+    ("actor", "dst", 0x2B4FB1, "movss xmm2, dword ptr [rbp + 0x1080]", ("scale", 0x2B4FC2),
+     "em60 part (2B4800 mode 5): pos += vel x speed a tick (cVec::operator*(float), +=)"),
+    ("actor", "dst", 0x2B4FD5, "movss xmm2, dword ptr [rbp + 0x1080]", ("scale", 0x2B4FE6),
+     "the same: vel += acc x speed a tick"),
+    ("actor", "root", 0x2B4FF9, "movss xmm1, dword ptr [rsi + 0x40]", None,
+     "the same: vel *= the part's damping +40 a tick (cVec::operator*=(float)): f^(1/N)"),
+    ("actor", "dst", 0x2B5008, "movss xmm2, dword ptr [rbp + 0x1080]", ("scale", 0x2B5019),
+     "the same: second pos += vel x speed step after damping"),
     ("actor", "argscale", 0x2B5275, "movaps xmm6, xmm3", None,
      "em60 joint turn (2B5250, as em16's 26B920): the limit in xmm3, copied to xmm6 "
      "for the heading's clamp"),
@@ -2096,6 +2144,22 @@ MANIFEST = [
     ("actor", "srcblend", 0x5D38F6, "mulss xmm0, xmm7", None,
      "the same: heading += wrap(its target angle - heading) x k a tick, k 0.035 (or "
      "0.015 plus a share) in xmm7"),
+    ("actor", "dst", 0x5D41CF, "movss xmm2, dword ptr [rsi + 0x1080]", ("scale", 0x5D41DF),
+     "em86 sub-object (5D4090 mode 4): pos += vel x speed a tick (cVec::operator*(float), +=)"),
+    ("actor", "dst", 0x5D41F2, "movss xmm2, dword ptr [rsi + 0x1080]", ("scale", 0x5D4203),
+     "the same: vel += acc x speed a tick"),
+    ("actor", "root", 0x5D4215, "movss xmm1, dword ptr [rbx + 0x20]", None,
+     "the same: vel *= the sub-object's damping +40 (+20 from vel ptr) a tick: f^(1/N)"),
+    ("actor", "dstarg", 0x5DBE6C, "mulss xmm3, dword ptr [r14 + 0x1080]", 0x5DBE75,
+     "em87 sub-object (5DBA90 mode 1): forward homing step (55 x k x speed) into cVec for "
+     "cMatrix::Apply"),
+    ("actor", "dst", 0x5E9715, "movss xmm2, dword ptr [r14 + 0x1080]", ("scale", 0x5E9727),
+     "em88 sub-object (5E9480 mode 5, age >= 20): pos += vel x speed a tick (sibling of 5E96E5)"),
+    ("actor", "dstarg", 0x5E9D75, "mulss xmm3, dword ptr [r14 + 0x1080]", 0x5E9D7E,
+     "em88 sub-object (5E9480 mode 1): forward homing step (8 x k x speed) into cVec for "
+     "cMatrix::Apply"),
+    ("actor", "dst", 0x5F4333, "movss xmm2, dword ptr [r14 + 0x1080]", ("scale", 0x5F4345),
+     "em89 sub-object (5F3190 mode 5, age >= 20): pos += vel x speed a tick (sibling of 5F4301)"),
     ("actor", "pre", 0x5D57EA, "addss xmm0, dword ptr [rbx + 0x53a0]", None,
      "em87 update (5D5780): +53A0 += +53A8 a tick up to 1, a material's level"),
     ("actor", "srcx", 0x5D586F, "addss xmm0, xmm7", None,
@@ -4644,12 +4708,20 @@ MANIFEST = [
      "cSubScrStatus: pace the resource transfer progress counter"),
     ("objects", "count", 0x43500D, "mov byte ptr [rbx + 0x2b4], al", None,
      "cSubScrStatus: pace meter 0 wait flag"),
+    ("objects", "notyet", 0x435013, "test cl, cl", 0x435040,
+     "cSubScrStatus: keep meter 0 wait-flag sound 0x9F from repeating on held ticks while +2B4 is 0"),
     ("objects", "count", 0x4351B0, "mov byte ptr [rbx + 0x2b5], al", None,
      "cSubScrStatus: pace meter 1 wait flag"),
+    ("objects", "notyet", 0x4351B6, "test cl, cl", 0x4351E3,
+     "cSubScrStatus: keep meter 1 wait-flag sound 0x9F from repeating on held ticks while +2B5 is 0"),
     ("objects", "count", 0x435352, "mov byte ptr [rbx + 0x2b6], al", None,
      "cSubScrStatus: pace meter 2 wait flag"),
+    ("objects", "notyet", 0x435358, "test cl, cl", 0x435385,
+     "cSubScrStatus: keep meter 2 wait-flag sound 0x9F from repeating on held ticks while +2B6 is 0"),
     ("objects", "count", 0x4354F6, "mov byte ptr [rbx + 0x2b7], al", None,
      "cSubScrStatus: pace meter 3 wait flag"),
+    ("objects", "notyet", 0x4354FC, "test cl, cl", 0x435529,
+     "cSubScrStatus: keep meter 3 wait-flag sound 0x9F from repeating on held ticks while +2B7 is 0"),
     # hm52's sine-height hover phase counts 0..59 and wraps to zero. The wrap
     # follows its one-byte increment on the same path.
     ("actor", "count", 0x32C05D, "inc byte ptr [rbx + 0x16d2]", None,
@@ -4903,6 +4975,12 @@ MANIFEST = [
      "et72: pace the +1102 90-tick action wait"),
     ("objects", "count", 0x2F6BB7, "mov word ptr [rbx + 0x1080], cx", None,
      "et74: pace the +1080 action counter"),
+    ("objects", "notyet", 0x2F6BBE, "test ax, ax", 0x2F6C04,
+     "et74: keep the +1080 == 0 material event from repeating on held ticks"),
+    ("objects", "notyet", 0x2F6C04, "cmp cx, 3", 0x2F6C28,
+     "et74: keep the +1080 == 3 material event from repeating on held ticks"),
+    ("objects", "notyet", 0x2F6C28, "cmp cx, 6", 0x2F6C89,
+     "et74: keep the +1080 == 6 material and sound 0xB2 event from repeating on held ticks"),
     ("objects", "count", 0x2F8806, "mov word ptr [rbx + 0x10bc], ax", None,
      "et92: pace the +10BC 120-tick wait"),
     ("objects", "count", 0x2F9072, "dec dword ptr [rbx + 0x1080]", None,
@@ -4964,10 +5042,18 @@ MANIFEST = [
      "cCockGameOver: pace the +7C repeating flash countdown"),
     ("objects", "count", 0x3FE1F0, "mov dword ptr [rbx], eax", None,
      "cCockHappyPoint: pace each +68 reward-display delay before its tally is credited"),
+    ("objects", "notyet", 0x3FE1F2, "test eax, eax", 0x3FE201,
+     "cCockHappyPoint: keep the zero completion from crediting +168 again on held ticks while [rbx] is 1"),
+    ("objects", "notyet", 0x3FE201, "cmp eax, -0x78", 0x3FE20E,
+     "cCockHappyPoint: keep the -120 retirement check from ending a slot early on held ticks"),
+    ("objects", "notyet", 0x3FE20E, "test eax, eax", 0x3FE21A,
+     "cCockHappyPoint: keep 3FDB40 praise tally ticking at stock cadence while [rbx] is 0 or negative"),
     ("objects", "count", 0x3FFC36, "dec ax", (0x3FFC2D,0x3FFC39,(0x3FFC2D,0x3FFC31,0x3FFC34,0x3FFC36),None),
      "cCockLifeGauge: pace the +78 life display wait's decrement while positive"),
     ("objects", "count", 0x4022B2, "sub ax, 1", "title",
      "cCockMapTitle: pace the +68 title countdown and its jns continuation together"),
+    ("objects", "notyet", 0x4022D2, "cmp ax, 0x78", 0x4023C2,
+     "cCockMapTitle: keep the +68 == 0x78 title setup from repeating on held ticks"),
     ("objects", "count", 0x405243, "sub cx, 1", "remain",
      "cCockRemain: pace the +68 countdown; the following cmove must see nonzero on "
      "skipped ticks"),
@@ -5182,6 +5268,8 @@ MANIFEST = [
      "anc7: scale the current +110C velocity before adding prior +1108 displacement"),
     ("actor", "count", 0x20217A, "mov byte ptr [rbx + 0x1101], al", None,
      "anc7: pace the +1101 effect interval count"),
+    ("actor", "notyetb", 0x202180, "cmp cl, 0xa", 0x2021AE,
+     "anc7: keep the +1101 > 10 reset and effect spawn on stock ticks so each cycle lasts 12 stock ticks"),
     ("actor", "count", 0x202233, "mov byte ptr [rbx + 0x1105], al", None,
      "anc7: pace the +1105 action cooldown"),
     ("actor", "srcblend", 0x1EF230, "mulss xmm3, xmm1", None,
@@ -7827,6 +7915,10 @@ MANIFEST = [
     ("objects", "count", 0x52F042, "sub eax, 1",
      (0x52F03B,0x52F045,(0x52F03B,0x52F03E,0x52F040,0x52F042),None),
      "Map script 52EE10: pace the countdown 7A8CB0+C to its event 0x1E0030."),
+    # 1354D0 (from 48C280 every tick): the event script cut sequencer clock
+    ("objects", "lin", 0x135537, "addss xmm0, dword ptr [rip + 0x53c6c9]", (0x671C08, 1.0),
+     "Event script cut sequencer 1354D0 (from 48C280 every tick): nextTime = time + 1.0f "
+     "a tick; scale the step so cutscenes run at stock pace while interpolating smoothly"),
     # 13B250 (from 13B130, the event camera 48C280): a keyframed rumble
     ("objects", "count", 0x13B3A7, "add dword ptr [rbp + 0x20], esi", None,
      "Event camera rumble 13B250: pace its pulse accumulator +20 (+= the key's "
@@ -10270,6 +10362,10 @@ MANIFEST = [
      "em81 2D6D60: (int)+F48 == 40 starts a sound once a stock pass; the frame steps "
      "1/N a tick at N x, so the equality holds N ticks and it started N times. Between "
      "stock ticks the compare reads not equal."),
+    ("actor", "notyet", 0x2D6F50, "ucomiss xmm0, dword ptr [rip + 0x3a2a6d]", 0x2D71EB,
+     "em81 2D6D60: (float)(int)+F48 == 45.0f spawns an effect once a stock pass; the "
+     "frame steps 1/N a tick at N x, so the equality holds N ticks and spawned N times. "
+     "Between stock ticks the compare reads not equal."),
     ("actor", "notyet", 0x5E4B91, "cmp eax, 0x5a", 0x5E4BA8,
      "em88 5E4900: (int)+3854 == 90 starts an effect once a stock pass; the frame "
      "steps 1/N a tick at N x, so the equality holds N ticks and it started N times. "
@@ -12902,14 +12998,14 @@ def iat_names():
 
 
 def prove_dstarg(dec, ins, call_at, iat):
-    """`movss xmmN, m32`, a component of this tick's step vector: straight line
+    """`movss/mulss xmmN, m32`, a component of this tick's step vector: straight line
     to the cVec(float x4) constructor call at call_at, xmmN neither read nor
     written on the way."""
     ops = ins.operands
-    if ins.mnemonic not in ("movss", "movaps") or ops[0].type != X.X86_OP_REG or \
+    if ins.mnemonic not in ("movss", "movaps", "mulss") or ops[0].type != X.X86_OP_REG or \
             not ins.reg_name(ops[0].reg).startswith("xmm") or \
-            (ins.mnemonic == "movss" and ops[1].type != X.X86_OP_MEM):
-        return "dstarg needs movss xmm, m32 or movaps xmm, xmm"
+            (ins.mnemonic in ("movss", "mulss") and ops[1].type != X.X86_OP_MEM):
+        return "dstarg needs movss/mulss xmm, m32 or movaps xmm, xmm"
     reg = ins.reg_name(ops[0].reg)
     at = ins.address + ins.size
     for _ in range(16):
@@ -13341,7 +13437,7 @@ def prove_notyet(dec, ins, notyet_at, negative=False, below=False):
          ins.mnemonic in ("sub", "add") and len(ops) == 2 and ops[1].type == X.X86_OP_IMM)
     if not (ins.mnemonic == "test" and (same_reg or bits or mem_reg)) and \
             ins.mnemonic != "cmp" and not and_reg and not step_reg and \
-            not (below and ins.mnemonic in ("comiss", "ucomiss")):
+            not (not negative and ins.mnemonic in ("comiss", "ucomiss")):
         return "notyet needs test r, r, test r/m, imm, test m, r, and r, imm, cmp or a decrement"
     at = ins.address + ins.size
     for _ in range(3 if not step_reg else 4):
@@ -13380,6 +13476,21 @@ def prove_notyet(dec, ins, notyet_at, negative=False, below=False):
             return "with CF = 1 and ZF = 0, %X %s goes to %X, not %X" % (
                 at, br.mnemonic, goes, notyet_at)
         for nxt in (br.operands[0].imm, at + br.size):
+            why = flags_dead_after(dec, nxt)
+            if why:
+                return "after the branch: " + why
+        return None
+    if not negative and ins.mnemonic in ("comiss", "ucomiss"):
+        if br.mnemonic != "jp" or not tr.is_rel_branch(br) or br.operands[0].imm != notyet_at:
+            return "float notyet needs ucomiss/comiss followed by jp %X, not %s" % (
+                notyet_at, br.mnemonic)
+        seq2 = dec.run(at + br.size, at + br.size)
+        if not seq2 or seq2[0].address != at + br.size:
+            return "cannot decode jne after jp"
+        br2 = seq2[0]
+        if br2.mnemonic != "jne" or not tr.is_rel_branch(br2) or br2.operands[0].imm != notyet_at:
+            return "float notyet needs jne %X after jp, not %s" % (notyet_at, br2.mnemonic)
+        for nxt in (notyet_at, br2.address + br2.size):
             why = flags_dead_after(dec, nxt)
             if why:
                 return "after the branch: " + why

@@ -4252,9 +4252,9 @@ site,function,subsystem,group,shape,status,family,distance,offpath,decision,reas
 261A21,261720,object:em,enemies,counter,excluded,memory_timers.h,37,,exclude,switch
 261A46,261720,object:em,enemies,counter,covered,memory_timers.h,0,,patch-static,ordered compare (#1)
 261B5A,261AC0,object:em,enemies,counter,read,,,,review,"read: once, an action's sub-state (+E36) stepped as its animation starts or ends"
-261BE9,261AC0,object:em,enemies,float-expr,covered,world_anims.h,0,,patch-static,ordered compare (#0)
-261C36,261AC0,object:em,enemies,float-expr,covered,world_anims.h,0,,patch-static,ordered compare (#0)
-261C7F,261AC0,object:em,enemies,phase-wrap,read,world_anims.h,57,,patch-static,"read: follows, em13/em14 261AC0: heading += +EF4, the root rotation the motion advance writes each tick"
+261BE9,261AC0,object:em,enemies,float-expr,read,,,,patch-static,"read: stock, stock: counts loops of a motion: em14 261AC0 state 6 (+12C0 -= +1080 behind 239420) wraps once per 16-frame looping mtb3 (em14.dat RUNOFS64+0x60/+0x68, byte 7 bit 0 = 1), so it runs as stock at any rate (tools/event_counters.py NOT_PACED; was paced by world actor srcx 261BE1 until 1.0.5)"
+261C36,261AC0,object:em,enemies,float-expr,read,,,,patch-static,"read: stock, stock: counts loops of a motion: em13 261AC0 state 6 (+12C0 -= +1080 behind 239420) wraps once per 16-frame looping mtb3 (em13.dat RUNOFS64+0x60/+0x68, byte 7 bit 0 = 1), so it runs as stock at any rate (tools/event_counters.py NOT_PACED; was paced by world actor srcx 261C2E until 1.0.5)"
+261C7F,261AC0,object:em,enemies,phase-wrap,read,,,,patch-static,"read: follows, em13/em14 261AC0: heading += +EF4, the root rotation the motion advance writes each tick"
 261D88,261CD0,object:em,enemies,counter,excluded,world_anims.h call,64,,exclude,stepped with a sibling reset (+10c1=#0)
 2621E5,2621C0,object:em,enemies,float-expr,covered,world_anims.h,0,,patch-static,ordered compare (global)
 2622DA,262200,object:em,enemies,counter,excluded,,,,exclude,switch
@@ -8973,7 +8973,7 @@ site,function,subsystem,group,shape,status,family,distance,offpath,decision,reas
 3FDBD8,3FDBA0,ui,ui,counter,covered,integer_skips.h,0,,patch,ordered compare (#0)
 3FE011,3FDF80,ui,ui,float-step,excluded,,,,exclude,float stepped with no bound seen
 3FE1F0,3FE1C0,ui,ui,counter,covered,world_anims.h,0,,patch,"ordered compare (#0,#ffffff89)"
-3FE1F9,3FE1C0,ui,ui,int-expr,covered,world_anims.h,7,,exclude,reads feed only arithmetic/calls
+3FE1F9,3FE1C0,ui,ui,int-expr,covered,world_anims.h,3,,exclude,reads feed only arithmetic/calls
 3FE356,3FE260,ui,ui,counter,covered,integer_skips.h,0,,patch,ordered compare (#0)
 3FE52A,3FE260,ui,ui,counter,covered,world_anims.h,0,,patch-static,ordered compare (#1)
 3FE5A7,3FE260,ui,ui,float-step,read,,,,review,"read: once, cCockInkGauge 3FE260: the sprite Y offset changes by 62 only when the observed global ink mode changes from the value cached at +91"
