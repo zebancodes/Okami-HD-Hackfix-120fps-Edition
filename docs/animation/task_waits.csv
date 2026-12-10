@@ -2,8 +2,8 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 1897EB,call,189650,#1,1,pass,loop,,189790,"1897B3 sub eax, 1",,,,1AF560 44ECA0
 1AF5CC,call,1AF5A0,#1,1,pass,loop,,1AF5C0,,,,,1AF560
 1AF60C,call,1AF5F0,#1,1,pass,loop,,1AF600,,,,,
-1C72C8,call,1C7150,#1,1,pass,loop,,1C7220,,1C2A50 475C70 > 476B00 > 476BEB,1B54E0 1B2A50 > 1B2AA7 mode byte | 1C2A50 4396F0 > 4398A0 > 4398AF frame counter | 1C2B30 1C9570 > 1CED80 > 1CDB60 > 1CDC90 > 1CDD96 frame counter,1B54E0 1B2A50 > 1B2AC3 world_anims.h | 1C2A50 4396F0 > 4397B0 > 4397D9 menu_transitions.h | 1C2B30 1C9570 > 1CED80 > 1CDB60 > 1CDC90 > 1CDD96 frame_clocks.h,1AF560 1B54E0 1B8260 1C2A50 1C2B30
-1C82B7,call,1C81F0,#1,1,pass,loop,,1C8220,"1C82BC sub rdi, 1",1C2A50 475C70 > 476B00 > 476BEB,1B54E0 1B2A50 > 1B2AA7 mode byte | 1C2A50 4396F0 > 4398A0 > 4398AF frame counter | 1C2B30 1C9570 > 1CED80 > 1CDB60 > 1CDC90 > 1CDD96 frame counter,1B54E0 1B2A50 > 1B2AC3 world_anims.h | 1C2A50 4396F0 > 4397B0 > 4397D9 menu_transitions.h | 1C2B30 1C9570 > 1CED80 > 1CDB60 > 1CDC90 > 1CDD96 frame_clocks.h,1B54E0 1B8260 1C2A50 1C2B30
+1C72C8,call,1C7150,#1,1,pass,loop,,1C7220,,1C2A50 475C70 > 476B00 > 476BEB,1B54E0 1B2A50 > 1B2AA7 mode byte | 1C2A50 4396F0 > 4398A0 > 4398AF frame counter | 1C2B30 1C9570 > 1CED80 > 1CDB60 > 1CDC90 > 1CDD96 frame counter,1B54E0 1B2A50 > 1B2AA7 world_anims.h | 1C2A50 4396F0 > 4397B0 > 4397D9 menu_transitions.h | 1C2B30 1C9570 > 1CED80 > 1CDB60 > 1CDC90 > 1CDD96 frame_clocks.h,1AF560 1B54E0 1B8260 1C2A50 1C2B30
+1C82B7,call,1C81F0,#1,1,pass,loop,,1C8220,"1C82BC sub rdi, 1",1C2A50 475C70 > 476B00 > 476BEB,1B54E0 1B2A50 > 1B2AA7 mode byte | 1C2A50 4396F0 > 4398A0 > 4398AF frame counter | 1C2B30 1C9570 > 1CED80 > 1CDB60 > 1CDC90 > 1CDD96 frame counter,1B54E0 1B2A50 > 1B2AA7 world_anims.h | 1C2A50 4396F0 > 4397B0 > 4397D9 menu_transitions.h | 1C2B30 1C9570 > 1CED80 > 1CDB60 > 1CDC90 > 1CDD96 frame_clocks.h,1B54E0 1B8260 1C2A50 1C2B30
 20A904,call,20A8F0,#78,120,timed,,,,,,,,
 2FE740,call,2FE6E0,#1,1,pass,loop,,2FE730,,,,,
 2FE7AB,call,2FE6E0,#A,10,timed,,,,,,,,
@@ -15,7 +15,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 3F191B,call,3F1830,leacalc@3F18CA,1,pass,,,,,,,,
 3F1956,call,3F1830,#1E,30,timed,,,,,,,,
 3F1A29,call,3F1830,#1,1,pass,loop,,3F1A20,,,,,493640
-3F1C77,call,3F1830,#1,1,pass,loop,,3F1B20,,13A7D0 13A841,3E2A90 3E2ABB 60 fps flag | 3E2A90 3E2ABB 60 fps flag,13A930 13A938 integer_skips.h,13A7D0 13A930 3E2A90 3E2B50 4A35C0 4A36B0 4A3700 4A37F0 4A3E20
+3F1C77,call,3F1830,#1,1,pass,loop,,3F1B20,,13A7D0 13A841,3E2A90 3E2ABB 60 fps flag | 3E2A90 3E2ABB 60 fps flag,13A930 13A938 integer_skips.h | 3E2A90 3E2ACE world_anims.h | direct 3F1B99 world_anims.h call | 3E2A90 3E2ACE world_anims.h,13A7D0 13A930 3E2A90 3E2B50 4A35C0 4A36B0 4A3700 4A37F0 4A3E20
 3F2070,call,3F2000,#1,1,pass,loop,,3F2060,,,,,49D270
 3F20E0,call,3F2000,#1,1,pass,loop,,3F20D0,,,,,44A0F0
 3F21E1,call,3F2000,#1E,30,timed,,,,,,,,
@@ -56,7 +56,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 488C75,call,488AE0,#2D,45,timed,,,,,,,,
 488D40,call,488AE0,#1,1,pass,loop,,488D30,,,,,
 488EAA,call,488AE0,#1,1,pass,loop,,488E90,,,,,
-48ABDE,call,48A920,#1,1,pass,loop,,48A960,,,48A830 48AFB0 > 14A500 > 14A63F mode byte | 48A760 48AFB0 > 14A500 > 14A63F mode byte,48A830 48AFB0 > 14A500 > 14A63F shadow_mode.h | 48A760 48AFB0 > 14A500 > 14A63F shadow_mode.h,1B1FB0 4551D0 48A3A0 48A430 48A5E0 48A760 48A830
+48ABDE,call,48A920,#1,1,pass,loop,,48A960,,,48A830 48AFB0 > 14A500 > 14A63F mode byte | 48A760 48AFB0 > 14A500 > 14A63F mode byte,direct 48AA86 world_anims.h | direct 48AA8A world_anims.h | 48A830 48AD20 > 48AD2C world_anims.h | 48A760 48AFB0 > 14A500 > 14A63F shadow_mode.h,1B1FB0 4551D0 48A3A0 48A430 48A5E0 48A760 48A830
 48C750,call,48C720,#1,1,pass,loop,,48C740,,,,,
 48C790,call,48C720,#1,1,pass,loop,,48C780,,,,,
 48CE50,call,48CE30,#1,1,pass,loop,,48CE40,,,,,
@@ -68,7 +68,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 48D066,call,48CE30,leacalc@48D05F,90,timed,,,,,,,,
 492A28,call,4927F0,movzx([rbx+10]@492A20),,data,loop,,492890,,,,,133280 1690C0 169EC0 170830 3F3170 3F4900 4561C0 456520 4567B0
 492AD9,call,4927F0,#1,1,pass,loop,,492890,,,,,133280 1690C0 169EC0 170830 3F3170 3F4900 4561C0 456520 4567B0
-492C0F,call,492B40,#1,1,pass,loop,,492B93,,494490 437130 > 437197 | 4934D0 4BA500 > 48BE20 > 48C120 > 48C380 > 134E30 > 475C70 > 476B00 > 476BEB | 494120 4A3F10 > 4A38E0 > 4BE300 > 4BE35B,492FB0 438D10 > 1B5380 > 1B5427 mode byte | 494490 4948E1 mode byte | 4934D0 4BA500 > 43BF40 > 43C0B0 > 1B5380 > 1B5427 mode byte,494490 4948E1 shadow_mode.h | 4934D0 4BA500 > 4AF770 > 4AF7CD day_clock.h,492E90 492FB0 4934D0 494120 494490 4AF100
+492C0F,call,492B40,#1,1,pass,loop,,492B93,,494490 437130 > 437197 | 4934D0 4BA500 > 48BE20 > 48C120 > 48C380 > 134E30 > 475C70 > 476B00 > 476BEB | 494120 4A3F10 > 4A38E0 > 4BE300 > 4BE35B,492FB0 438D10 > 1B5380 > 1B5427 mode byte | 494490 4948E1 mode byte | 4934D0 4BA500 > 43BF40 > 43C0B0 > 1B5380 > 1B5427 mode byte,494490 4948E1 shadow_mode.h | 4934D0 4BA500 > 4AF770 > 4AF7CD day_clock.h | 494120 23B9F0 > 23D700 > 23D787 world_anims.h,492E90 492FB0 4934D0 494120 494490 4AF100
 492DDC,call,492C60,#1,1,pass,loop,,492DD0,,,,,141560
 492E3C,call,492C60,#1,1,pass,loop,,492E30,,,,,141560
 492F0C,call,492E90,#1,1,pass,loop,,492F00,,,,,43B0E0
@@ -143,7 +143,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 4B4182,call,4B3F60,#A,10,timed,,,,,,,,
 4B42DA,call,4B3F60,#1E,30,timed,,,,,,,,
 4B4910,call,4B48A0,#1,1,pass,loop,,4B4900,,,,,
-4B4A34,call,4B48A0,#1,1,pass,loop,,4B4970,,,,4B2110 44C1C0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h | 4B2110 44C1C0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,3EEC80 446490 4B2110
+4B4A34,call,4B48A0,#1,1,pass,loop,,4B4970,,,,4B2110 44C1C0 > 4437A0 > 4442A0 > 444301 world_anims.h | 4B2110 44C1C0 > 4437A0 > 4442A0 > 444301 world_anims.h,3EEC80 446490 4B2110
 4B4C20,call,4B4A40,#1,1,pass,loop,,4B4C10,,,,,
 4B4F11,call,4B4A40,#1,1,pass,loop,,4B4DC0,,,,,3EE160 4AF670
 4B5110,call,4B5090,#1,1,pass,loop,,4B5100,,,,,2EAAF0
@@ -154,7 +154,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 4BB0A0,call,4BB050,#1,1,pass,loop,,4BB090,,,,,
 4BB0C7,call,4BB050,#A,10,timed,,,,,,,,
 4BB0E1,call,4BB050,#A,10,timed,,,,,,,,
-4BB1C0,call,4BB050,#1,1,pass,loop,,4BB1B0,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+4BB1C0,call,4BB050,#1,1,pass,loop,,4BB1B0,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 4BB4CF,call,4BB3D0,#F,15,timed,,,,,,,,
 4BB548,call,4BB3D0,#5A,90,timed,,,,,,,,
 4BBC7D,call,4BBC60,#5A,90,timed,,,,,,,,
@@ -206,7 +206,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 4C84F0,call,4C7D80,#1,1,pass,loop,,4C84E0,"4C850D movss dword ptr [rcx + 0xd2c], xmm0 (read-modify-write)",,,,
 4C858B,call,4C7D80,#1E,30,timed,,,,,,,,
 4C8840,call,4C8810,#1,1,pass,loop,,4C8830,,,,,3F31F0
-4C88E0,call,4C8810,#1,1,pass,loop,,4C88D0,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+4C88E0,call,4C8810,#1,1,pass,loop,,4C88D0,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 4C8ED4,call,4C8EC0,#1E,30,timed,,,,,,,,
 4C9159,call,4C8FD0,#1,1,pass,loop,,4C8FF0,,,,,3EEC80 3EF3C0 3F3170 3F3220 3F4900
 4C930D,call,4C9290,#5A,90,timed,,,,,,,,
@@ -237,9 +237,9 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 4CB6A0,call,4CB5C0,#1,1,pass,loop,,4CB690,,,,,
 4CB720,call,4CB5C0,#1,1,pass,loop,,4CB710,,,,,
 4CB7C0,call,4CB790,#1,1,pass,loop,,4CB7B0,,,,,3F31F0
-4CB880,call,4CB790,#1,1,pass,loop,,4CB870,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+4CB880,call,4CB790,#1,1,pass,loop,,4CB870,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 4CB8E0,call,4CB790,#1,1,pass,loop,,4CB8D0,,,,,
-4CB940,call,4CB790,#1,1,pass,loop,,4CB930,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+4CB940,call,4CB790,#1,1,pass,loop,,4CB930,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 4CB9F0,call,4CB9C0,#1,1,pass,loop,,4CB9E0,,,,,
 4CBC20,call,4CBB70,#1,1,pass,loop,,4CBC10,"4CBC3C movss dword ptr [rax + 0xd20], xmm0 (read-modify-write) | 4CBC54 movss dword ptr [rax + 0xd24], xmm0 (read-modify-write) | 4CBC6C movss dword ptr [rax + 0xd28], xmm0 (read-modify-write)",,,,
 4CBD72,call,4CBB70,#1,1,pass,loop,,4CBCC0,"4CBCD0 movss dword ptr [rax + 0xd20], xmm0 (read-modify-write) | 4CBCE8 movss dword ptr [rax + 0xd24], xmm0 (read-modify-write) | 4CBD00 movss dword ptr [rax + 0xd28], xmm0 (read-modify-write) | 4CBD4C movss dword ptr [rax + 0xd2c], xmm0 (read-modify-write)",,,,
@@ -259,9 +259,9 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 4D41B0,call,4D4190,#1E,30,timed,,,,,,,,
 4D4230,call,4D4190,#1,1,pass,loop,,4D4220,,,,,
 4D4309,call,4D42B0,#1E,30,timed,,,,,,,,
-4D4340,call,4D42B0,#1,1,pass,loop,,4D4330,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+4D4340,call,4D42B0,#1,1,pass,loop,,4D4330,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 4D43C2,call,4D43A0,#1E,30,timed,,,,,,,,
-4D4424,call,4D43A0,#1,1,pass,loop,,4D4400,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+4D4424,call,4D43A0,#1,1,pass,loop,,4D4400,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 4D44AC,call,4D43A0,#28,40,timed,,,,,,,,
 4D47E0,call,4D45A0,#1,1,pass,loop,,4D47D0,,,,,
 4D4B96,call,4D4B60,#1,1,pass,,,,,,,,
@@ -281,7 +281,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 4D5A6C,call,4D5910,#1,1,pass,loop,,4D5A50,,,,,
 4D5AC0,call,4D5910,#1,1,pass,loop,,4D5AB0,,,,,
 4D5C80,call,4D5910,#1,1,pass,loop,,4D5C70,,,,,
-4D5D05,call,4D5910,#1,1,pass,loop,,4D5CE0,"4D5CF5 movss dword ptr [rax + 4], xmm0 (read-modify-write)",,,44A160 443C40 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,44A160
+4D5D05,call,4D5910,#1,1,pass,loop,,4D5CE0,"4D5CF5 movss dword ptr [rax + 4], xmm0 (read-modify-write)",,,44A160 443C40 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,44A160
 4D5DC0,call,4D5910,#1,1,pass,loop,,4D5DB0,,,,,
 4D5DFE,call,4D5910,#14,20,timed,,,,,,,,
 4D5F50,call,4D5F20,#1,1,pass,loop,,4D5F40,,,,,
@@ -295,7 +295,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 4D67B0,call,4D6790,#1E,30,timed,,,,,,,,
 4D697D,call,4D6930,#1E,30,timed,,,,,,,,
 4D6B30,call,4D6B10,#1E,30,timed,,,,,,,,
-4D6B60,call,4D6B10,#1,1,pass,loop,,4D6B50,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+4D6B60,call,4D6B10,#1,1,pass,loop,,4D6B50,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 4D6C3A,call,4D6BC0,#1,1,pass,loop,,4D6C10,,,,,
 4D6CA3,call,4D6BC0,#5A,90,timed,,,,,,,,
 4D6D10,call,4D6BC0,leacalc@4D6D09,40,timed,,,,,,,,
@@ -310,7 +310,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 4D7378,call,4D7010,#1,1,pass,loop,,4D72F1,4D73DC inc byte ptr [rax],,,,1690C0 2139E0 3F0650 3F3170 404760 4561C0 456520 4567B0
 4D7640,call,4D7010,#1,1,pass,loop,,4D7630,,,,,
 4D7670,call,4D7010,#1,1,pass,loop,,4D7660,,,,,
-4D7887,call,4D7010,#1,1,pass,loop,,4D7870,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+4D7887,call,4D7010,#1,1,pass,loop,,4D7870,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 4D78C1,call,4D7010,#1E,30,timed,,,,,,,,
 4D7970,call,4D7010,#1,1,pass,loop,,4D7960,,,,,
 4D79D2,call,4D79B0,#1E,30,timed,,,,,,,,
@@ -324,7 +324,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 4D8510,call,4D84C0,#1E,30,timed,,,,,,,,
 4D8DB1,call,4D8D70,#2D,45,timed,,,,,,,,
 4D8DF0,call,4D8D70,#1,1,pass,loop,,4D8DE0,"4D8E01 sub rbx, 1",,,,3F4900
-4D8F7B,call,4D8D70,#1,1,pass,loop,,4D8E83,4D8E83 inc dil,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,2DA050 4A0900
+4D8F7B,call,4D8D70,#1,1,pass,loop,,4D8E83,4D8E83 inc dil,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,2DA050 4A0900
 4D9160,call,4D8D70,#1,1,pass,loop,,4D9150,,,,,
 4D91A0,call,4D8D70,#1,1,pass,loop,,4D9190,,,,,
 4D9250,call,4D8D70,#1,1,pass,loop,,4D9240,,,,,
@@ -375,14 +375,14 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 4DFA50,call,4DF970,#1,1,pass,loop,,4DFA40,,,,,218D10
 4DFA86,call,4DF970,#F,15,timed,,,,,,,,
 4DFAF6,call,4DFAE0,#1E,30,timed,,,,,,,,
-4DFB48,call,4DFAE0,#1,1,pass,loop,,4DFB11,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,215490 4A0900
+4DFB48,call,4DFAE0,#1,1,pass,loop,,4DFB11,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,215490 4A0900
 4DFBEA,call,4DFB70,#5A,90,timed,,,,,,,,
 4DFC3F,call,4DFB70,#96,150,timed,,,,,,,,
 4DFCC0,call,4DFB70,#1,1,pass,loop,,4DFCB0,,,,,2154A0
 4DFD66,call,4DFD50,#1E,30,timed,,,,,,,,
-4DFDB4,call,4DFD50,#1,1,pass,loop,,4DFD81,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,215490 4A0900
+4DFDB4,call,4DFD50,#1,1,pass,loop,,4DFD81,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,215490 4A0900
 4DFE24,call,4DFE10,#5A,90,timed,,,,,,,,
-4DFE60,call,4DFE10,#1,1,pass,loop,,4DFE50,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+4DFE60,call,4DFE10,#1,1,pass,loop,,4DFE50,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 4DFF35,call,4DFE10,leacalc@4DFF2E,1,pass,,,,,,,,
 4DFF70,call,4DFE10,#96,150,timed,,,,,,,,
 4DFFB0,call,4DFE10,#1,1,pass,loop,,4DFFA0,,,,,2154A0
@@ -390,7 +390,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 4E0100,call,4DFE10,#1,1,pass,loop,,4E00F0,,,,,
 4E0170,call,4DFE10,#1,1,pass,loop,,4E0160,,,,,
 4E0264,call,4E0250,#1E,30,timed,,,,,,,,
-4E030D,call,4E0250,#1,1,pass,loop,,4E02C0,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,44A160 443C40 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h | 4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,198BB0 44A160 4A0900
+4E030D,call,4E0250,#1,1,pass,loop,,4E02C0,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,44A160 443C40 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h | 4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,198BB0 44A160 4A0900
 4E03C5,call,4E0250,#F,15,timed,,,,,,,,
 4E0410,call,4E0250,#1,1,pass,loop,,4E0400,,,,,
 4E0526,call,4E0460,#A,10,timed,,,,,,,,
@@ -401,8 +401,8 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 4E0858,call,4E06B0,#1,1,pass,loop,,4E07B0,"4E07D8 movss dword ptr [rdi + 0xd20], xmm0 (read-modify-write) | 4E07EC movss dword ptr [rdi + 0xd28], xmm1 (read-modify-write) | 4E07F4 movss dword ptr [rdi + 0xd24], xmm0 (read-modify-write) | 4E082E movss dword ptr [rbx + 0xd20], xmm2 (read-modify-write) | 4E0836 movss dword ptr [rbx + 0xd24], xmm0 (read-modify-write) | 4E083E movss dword ptr [rbx + 0xd28], xmm1 (read-modify-write)",,,,
 4E08FB,call,4E06B0,#1,1,pass,loop,,4E0870,"4E0898 movss dword ptr [rbx + 0xd20], xmm2 (read-modify-write) | 4E08A0 movss dword ptr [rbx + 0xd24], xmm0 (read-modify-write) | 4E08A8 movss dword ptr [rbx + 0xd28], xmm1 (read-modify-write) | 4E08E1 movss dword ptr [rbx + 0xd2c], xmm0 (read-modify-write)",,,,
 4E09EE,call,4E09A0,#2D,45,timed,,,,,,,,
-4E0A30,call,4E09A0,#1,1,pass,loop,,4E0A20,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
-4E0B70,call,4E09A0,#1,1,pass,loop,,4E0B05,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,44A160 443C40 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h | 4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,2E04C0 44A160 4A0900
+4E0A30,call,4E09A0,#1,1,pass,loop,,4E0A20,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
+4E0B70,call,4E09A0,#1,1,pass,loop,,4E0B05,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,44A160 443C40 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h | 4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,2E04C0 44A160 4A0900
 4E0C34,call,4E0C20,#14,20,timed,,,,,,,,
 4E0C78,call,4E0C20,#14,20,timed,,,,,,,,
 4E0CBC,call,4E0C20,#F,15,timed,,,,,,,,
@@ -414,7 +414,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 4E0EA0,call,4E0D90,#1,1,pass,loop,,4E0E90,,,,,
 4E0FA7,call,4E0F10,leacalc@4E0FA0,30,timed,,,,,,,,
 4E1010,call,4E0F10,#1,1,pass,loop,,4E1000,,,,,
-4E1150,call,4E10A0,#1,1,pass,loop,,4E1140,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+4E1150,call,4E10A0,#1,1,pass,loop,,4E1140,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 4E1183,call,4E10A0,#3C,60,timed,,,,,,,,
 4E144B,call,4E1250,#1E,30,timed,,,,,,,,
 4E1460,call,4E1250,#1E,30,timed,,,,,,,,
@@ -449,12 +449,12 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 4E67A0,call,4E6770,#F,15,timed,,,,,,,,
 4E67D0,call,4E6770,#1,1,pass,loop,,4E67C0,,,,,
 4E73CD,call,4E73A0,#2D,45,timed,,,,,,,,
-4E7410,call,4E73A0,#1,1,pass,loop,,4E7400,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+4E7410,call,4E73A0,#1,1,pass,loop,,4E7400,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 4E74F8,call,4E73A0,#1E,30,timed,,,,,,,,
 4E75CD,call,4E73A0,#1,1,pass,,,,,,,,
 4E76FB,call,4E73A0,#1,1,pass,,,,,,,,
 4E8AC0,call,4E8870,#1,1,pass,loop,,4E8AB0,,,,,
-4E8C6D,call,4E8BC0,#1,1,pass,loop,,4E8C40,,,,44A160 443C40 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,44A160
+4E8C6D,call,4E8BC0,#1,1,pass,loop,,4E8C40,,,,44A160 443C40 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,44A160
 4E8DD0,call,4E8D90,#1E,30,timed,,,,,,,,
 4E8E20,call,4E8D90,#1,1,pass,loop,,4E8E10,,,,,
 4E9EE0,call,4E9D50,#1,1,pass,loop,,4E9ED0,,,,,
@@ -462,8 +462,8 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 4EA350,call,4E9D50,#1,1,pass,loop,,4EA340,,,,,
 4EA5D6,call,4E9D50,#1,1,pass,loop,,4EA470,4EA513 inc r15d,,,,168EF0 16A010 2DFE00 3F35F0 3F4730 3F4900 404760
 4EA6E0,call,4E9D50,#1,1,pass,loop,,4EA6D0,,,,,
-4EA954,call,4E9D50,#1E,30,timed,loop,,4EA800,4EA8A3 inc r14d,,,44A160 443C40 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,168EF0 16A010 2DFE00 3F35F0 3F4730 3F4900 404760 44A160 44AE30 4AEC20
-4EAA16,call,4E9D50,#1,1,pass,loop,,4EA800,4EA8A3 inc r14d,,,44A160 443C40 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,168EF0 16A010 2DFE00 3F35F0 3F4730 3F4900 404760 44A160 44AE30 4AEC20
+4EA954,call,4E9D50,#1E,30,timed,loop,,4EA800,4EA8A3 inc r14d,,,44A160 443C40 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,168EF0 16A010 2DFE00 3F35F0 3F4730 3F4900 404760 44A160 44AE30 4AEC20
+4EAA16,call,4E9D50,#1,1,pass,loop,,4EA800,4EA8A3 inc r14d,,,44A160 443C40 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,168EF0 16A010 2DFE00 3F35F0 3F4730 3F4900 404760 44A160 44AE30 4AEC20
 4EAA34,call,4E9D50,#5A,90,timed,,,,,,,,
 4EAC30,call,4EABA0,#1,1,pass,loop,,4EAC20,,,,,
 4EAD50,call,4EACC0,#1,1,pass,loop,,4EAD40,,,,,
@@ -515,7 +515,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 4EEA2B,call,4EE7A0,#1,1,pass,loop,,4EE9A0,"4EE9C8 movss dword ptr [rbx + 0xd20], xmm2 (read-modify-write) | 4EE9D0 movss dword ptr [rbx + 0xd24], xmm0 (read-modify-write) | 4EE9D8 movss dword ptr [rbx + 0xd28], xmm1 (read-modify-write) | 4EEA11 movss dword ptr [rbx + 0xd2c], xmm0 (read-modify-write)",,,,
 4EEC0A,call,4EEA60,#1E,30,timed,,,,,,,,
 4EEC1F,call,4EEA60,#1E,30,timed,,,,,,,,
-4EF03A,call,4EECE0,#1,1,pass,loop,,4EEE30,4EEFE9 inc esi,,,44A160 443C40 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,168EF0 16A010 170830 3F35F0 3F4730 3F4900 404760 44A160 44AE30 44C200
+4EF03A,call,4EECE0,#1,1,pass,loop,,4EEE30,4EEFE9 inc esi,,,44A160 443C40 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,168EF0 16A010 170830 3F35F0 3F4730 3F4900 404760 44A160 44AE30 44C200
 4EF112,call,4EF0D0,leacalc@4EF10B,30,timed,,,,,,,,
 4EF170,call,4EF0D0,#1,1,pass,loop,,4EF160,,,,,
 4EF1D0,call,4EF0D0,#1,1,pass,loop,,4EF1C0,,,,,
@@ -626,10 +626,10 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 4FC820,call,4FC7F0,#1,1,pass,loop,,4FC810,,,,,
 4FC860,call,4FC7F0,#1,1,pass,loop,,4FC850,,,,,
 4FC88E,call,4FC7F0,#2D,45,timed,,,,,,,,
-4FC8D0,call,4FC7F0,#1,1,pass,loop,,4FC8C0,4FC963 inc bl,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+4FC8D0,call,4FC7F0,#1,1,pass,loop,,4FC8C0,4FC963 inc bl,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 4FCA33,call,4FCA00,#A,10,timed,,,,,,,,
 4FCADE,call,4FCA00,#28,40,timed,,,,,,,,
-4FCCD7,call,4FCA00,#1,1,pass,loop,,4FCB55,4FCCC4 inc byte ptr [rcx + 0x22],4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,1993F0 2DFE60 4A0900
+4FCCD7,call,4FCA00,#1,1,pass,loop,,4FCB55,4FCCC4 inc byte ptr [rcx + 0x22],4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,1993F0 2DFE60 4A0900
 4FCD10,call,4FCA00,#1,1,pass,loop,,4FCD00,,,,,
 500320,call,500200,#1,1,pass,loop,,500310,,,,,1C8A20
 5003C0,call,500200,#1,1,pass,loop,,5003B0,,,,,
@@ -770,16 +770,16 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 516410,call,516380,#1,1,pass,loop,,516400,,,,,
 516730,call,5164C0,#1,1,pass,loop,,516720,,,,,
 516AA0,call,516850,#1,1,pass,loop,,516A90,,,,,
-5175C0,call,517590,#1,1,pass,loop,,5175B0,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+5175C0,call,517590,#1,1,pass,loop,,5175B0,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 517E54,call,517E40,#1E,30,timed,,,,,,,,
 517EE4,call,517ED0,#1E,30,timed,,,,,,,,
 5180F1,call,517F70,#1,1,pass,loop,,5180B7,5180B7 inc ebx,,,,
 518270,call,5181F0,#1,1,pass,loop,,518260,,,,,
 5183C0,call,518360,#1,1,pass,loop,,5183B0,,,,,
-518523,call,518360,#14,20,timed,loop,,5184D0,,,3E2A90 3E2ABB 60 fps flag | 3E2A90 3E2ABB 60 fps flag,,169040 1C9460 3E2A90 3F0650 3F35F0 3F4900 3F5170 404760 44E470 4561C0 456520 456750 481CC0
-5185C8,call,518360,#3C,60,timed,loop,,5184D0,,,3E2A90 3E2ABB 60 fps flag | 3E2A90 3E2ABB 60 fps flag,,169040 1C9460 3E2A90 3F0650 3F35F0 3F4900 3F5170 404760 44E470 4561C0 456520 456750 481CC0
-518659,call,518360,#1E,30,timed,loop,,5184D0,,,3E2A90 3E2ABB 60 fps flag | 3E2A90 3E2ABB 60 fps flag,,169040 1C9460 3E2A90 3F0650 3F35F0 3F4900 3F5170 404760 44E470 4561C0 456520 456750 481CC0
-518738,call,518360,#1,1,pass,loop,,5184D0,,,3E2A90 3E2ABB 60 fps flag | 3E2A90 3E2ABB 60 fps flag,,169040 1C9460 3E2A90 3F0650 3F35F0 3F4900 3F5170 404760 44E470 4561C0 456520 456750 481CC0
+518523,call,518360,#14,20,timed,loop,,5184D0,,,3E2A90 3E2ABB 60 fps flag | 3E2A90 3E2ABB 60 fps flag,3E2A90 3E2ACE world_anims.h | 3E2A90 3E2ACE world_anims.h,169040 1C9460 3E2A90 3F0650 3F35F0 3F4900 3F5170 404760 44E470 4561C0 456520 456750 481CC0
+5185C8,call,518360,#3C,60,timed,loop,,5184D0,,,3E2A90 3E2ABB 60 fps flag | 3E2A90 3E2ABB 60 fps flag,3E2A90 3E2ACE world_anims.h | 3E2A90 3E2ACE world_anims.h,169040 1C9460 3E2A90 3F0650 3F35F0 3F4900 3F5170 404760 44E470 4561C0 456520 456750 481CC0
+518659,call,518360,#1E,30,timed,loop,,5184D0,,,3E2A90 3E2ABB 60 fps flag | 3E2A90 3E2ABB 60 fps flag,3E2A90 3E2ACE world_anims.h | 3E2A90 3E2ACE world_anims.h,169040 1C9460 3E2A90 3F0650 3F35F0 3F4900 3F5170 404760 44E470 4561C0 456520 456750 481CC0
+518738,call,518360,#1,1,pass,loop,,5184D0,,,3E2A90 3E2ABB 60 fps flag | 3E2A90 3E2ABB 60 fps flag,3E2A90 3E2ACE world_anims.h | 3E2A90 3E2ACE world_anims.h,169040 1C9460 3E2A90 3F0650 3F35F0 3F4900 3F5170 404760 44E470 4561C0 456520 456750 481CC0
 5189B4,call,5189A0,#1E,30,timed,,,,,,,,
 519B40,call,519A80,#1,1,pass,loop,,519B30,,,,,
 51AC10,call,51ABB0,#1,1,pass,loop,,51AC00,,,,,
@@ -818,7 +818,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 51ED0F,call,51EC70,#F,15,timed,,,,,,,,
 51ED50,call,51EC70,#1,1,pass,loop,,51ED40,,,,,218D10
 51ED86,call,51EC70,#F,15,timed,,,,,,,,
-51EE20,call,51EDE0,#1,1,pass,loop,,51EE10,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+51EE20,call,51EDE0,#1,1,pass,loop,,51EE10,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 51F07C,call,51F060,#3C,60,timed,,,,,,,,
 51F1EF,call,51F060,leacalc@51F1E8,60,timed,,,,,,,,
 51F230,call,51F060,#1,1,pass,loop,,51F220,,,,,
@@ -846,7 +846,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 5206F0,call,520510,#1,1,pass,loop,,5206E0,,,,,
 520810,call,520510,#1,1,pass,loop,,5207C0,"5207E6 movss dword ptr [rax + 4], xmm0 (read-modify-write) | 5207FB movss dword ptr [rax + 4], xmm0 (read-modify-write)",,,,
 5208A0,call,520510,#1,1,pass,loop,,520890,,,,,
-520950,call,520900,#1,1,pass,loop,,520940,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+520950,call,520900,#1,1,pass,loop,,520940,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 52097C,call,520900,#3C,60,timed,,,,,,,,
 520A01,call,5209C0,leacalc@5209FA,20,timed,,,,,,,,
 520A84,call,5209C0,leacalc@520A7D,60,timed,,,,,,,,
@@ -865,14 +865,14 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 521150,call,520F90,#1,1,pass,loop,,521140,"52116F movss dword ptr [rax + 0xd2c], xmm0 (read-modify-write) | 52118A movss dword ptr [rax + 0xd2c], xmm0 (read-modify-write) | 5211A5 movss dword ptr [rax + 0xd2c], xmm0 (read-modify-write)",,,,
 521260,call,520F90,#1,1,pass,loop,,521250,"52127F movss dword ptr [rax + 0xd2c], xmm0 (read-modify-write) | 52129A movss dword ptr [rax + 0xd2c], xmm0 (read-modify-write)",,,,
 521300,call,520F90,#1,1,pass,loop,,5212F0,,,,,
-5213A0,call,521370,#1,1,pass,loop,,521390,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+5213A0,call,521370,#1,1,pass,loop,,521390,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 526A8E,call,5269D0,#1,1,pass,loop,,5269F0,,,,,3F3380
 527770,call,527650,#1,1,pass,loop,,527760,,,,,
 5277C7,call,527650,#28,40,timed,,,,,,,,
 527830,call,527650,#1,1,pass,loop,,527820,,,,,
 527900,call,527650,#1,1,pass,loop,,5278F0,,,,,
 5279E0,call,527650,#1,1,pass,loop,,5279D0,,,,,
-527A5D,call,527650,#1,1,pass,loop,,527A32,,,,44A160 443C40 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,44A160
+527A5D,call,527650,#1,1,pass,loop,,527A32,,,,44A160 443C40 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,44A160
 527ACB,call,527650,#1E,30,timed,,,,,,,,
 527BA4,call,527B90,#1E,30,timed,,,,,,,,
 527C44,call,527C30,#1E,30,timed,,,,,,,,
@@ -1154,10 +1154,10 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 54F186,call,54EDC0,#1,1,pass,loop,,54EFC0,"54F04F mov qword ptr [rcx + 0xf38], rdx (read-modify-write) | 54F0F2 mov qword ptr [rcx + 0xf38], rdx (read-modify-write) | 54F18B sub rdi, 1",,,2DA510 2DA510 kTurnRva,2DA510 3F0110 4B9C70
 54F1A3,call,54EDC0,leacalc@54F19C,,data,,,,,,,,
 54F270,call,54EDC0,#1,1,pass,loop,,54F260,"54F2D9 movss dword ptr [rax + 0xec8], xmm0 (read-modify-write) | 54F2F8 sub rdi, 1",,,,2DA3D0 3F0110 481570
-54F698,call,54EDC0,#1,1,pass,loop,,54F5D0,"54F601 movss dword ptr [rcx + 0xd2c], xmm0 (read-modify-write) | 54F669 movss dword ptr [rax + 0xec8], xmm0 (read-modify-write) | 54F6C9 inc edi",,,,1690C0 169FF0 2DA3D0 3F0110 404760
+54F698,call,54EDC0,#1,1,pass,loop,,54F5D0,"54F601 movss dword ptr [rcx + 0xd2c], xmm0 (read-modify-write) | 54F669 movss dword ptr [rax + 0xec8], xmm0 (read-modify-write) | 54F6C9 inc edi",,,direct 54F665 world_anims.h | direct 54F669 world_anims.h,1690C0 169FF0 2DA3D0 3F0110 404760
 54F82C,call,54EDC0,#1,1,pass,,,,,,,,
-54F92D,call,54EDC0,leacalc@54F925,,data,loop,,54F880,"54F8AB movss dword ptr [rax + 0xec8], xmm0 (read-modify-write) | 54F903 movss dword ptr [rcx + 0xd2c], xmm0 (read-modify-write) | 54F932 sub r14, 1",,,,2DA3D0 3F0110
-54FA0A,call,54EDC0,#1,1,pass,loop,,54F9B0,"54F9DB movss dword ptr [rax + 0xec8], xmm0 (read-modify-write) | 54FA41 inc dil",,3E2A90 3E2ABB 60 fps flag,,2DA3D0 3E2A90 3F0110
+54F92D,call,54EDC0,leacalc@54F925,,data,loop,,54F880,"54F8AB movss dword ptr [rax + 0xec8], xmm0 (read-modify-write) | 54F903 movss dword ptr [rcx + 0xd2c], xmm0 (read-modify-write) | 54F932 sub r14, 1",,,direct 54F8FE world_anims.h | direct 54F932 world_anims.h | direct 54F936 world_anims.h,2DA3D0 3F0110
+54FA0A,call,54EDC0,#1,1,pass,loop,,54F9B0,"54F9DB movss dword ptr [rax + 0xec8], xmm0 (read-modify-write) | 54FA41 inc dil",,3E2A90 3E2ABB 60 fps flag,direct 54F9D7 world_anims.h | direct 54F9DB world_anims.h | 3E2A90 3E2ACE world_anims.h,2DA3D0 3E2A90 3F0110
 54FA90,call,54EDC0,#1,1,pass,loop,,54FA70,,,,,3E2B50
 54FB7C,call,54EDC0,#1,1,pass,,,,,,,,
 54FCF0,call,54EDC0,#1,1,pass,loop,,54FCE0,,,,,
@@ -1174,7 +1174,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 550A51,call,550980,#5A,90,timed,,,,,,,,
 550AC0,call,550980,#1,1,pass,loop,,550AB0,,,,,
 550C50,call,550C30,#2D,45,timed,,,,,,,,
-550CB0,call,550C30,#1,1,pass,loop,,550CA0,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+550CB0,call,550C30,#1,1,pass,loop,,550CA0,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 550D40,call,550D10,#1,1,pass,loop,,550D30,,,,,
 550DD0,call,550D10,#1,1,pass,loop,,550DC0,,,,,
 554AA0,call,554A80,#1E,30,timed,,,,,,,,
@@ -1238,7 +1238,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 571FA5,call,571F20,leacalc@571F97,10,timed,,,,,,,,
 57207D,call,572000,#64,100,timed,,,,,,,,
 5720FC,call,5720C0,#1E,30,timed,,,,,,,,
-572230,call,5720C0,#1,1,pass,loop,,572220,"57225D movss dword ptr [rax], xmm1 (read-modify-write) | 572281 movss dword ptr [rax + 8], xmm1 (read-modify-write)",,,2DA510 2DA510 kTurnRva,2DA510 65D72A
+572230,call,5720C0,#1,1,pass,loop,,572220,"57225D movss dword ptr [rax], xmm1 (read-modify-write) | 572281 movss dword ptr [rax + 8], xmm1 (read-modify-write)",,,direct 572255 world_anims.h | direct 572259 world_anims.h | direct 572275 world_anims.h | direct 572279 world_anims.h | 2DA510 2DA510 kTurnRva,2DA510 65D72A
 5723CE,call,5723B0,leacalc@5723CB,30,timed,,,,,,,,
 572474,call,572460,#1E,30,timed,,,,,,,,
 5724D0,call,572460,#1,1,pass,loop,,5724C0,,,,,
@@ -1562,7 +1562,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 59F8A0,call,59F780,#1,1,pass,loop,,59F890,,,,,218D10
 59F95F,call,59F780,#F,15,timed,,,,,,,,
 59FA40,call,59F9D0,#1,1,pass,loop,,59FA30,,,,,
-59FAB0,call,59FA70,#1,1,pass,loop,,59FAA0,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+59FAB0,call,59FA70,#1,1,pass,loop,,59FAA0,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 59FB90,call,59FB00,#1,1,pass,loop,,59FB80,,,,,
 59FC40,call,59FC20,#1E,30,timed,,,,,,,,
 59FCC0,call,59FC20,#1,1,pass,loop,,59FCB0,,,,,
@@ -1737,7 +1737,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 5F75D0,call,5F6FD0,#1,1,pass,loop,,5F75C0,,,,,3E2B50
 5F7606,call,5F6FD0,#F,15,timed,,,,,,,,
 5F77C0,call,5F76E0,#1,1,pass,loop,,5F77B0,,,,,
-5F820B,call,5F8190,#1,1,pass,loop,,5F81E0,,,,,
+5F820B,call,5F8190,#1,1,pass,loop,,5F81E0,,,,direct 5F81ED world_anims.h | direct 5F81F0 world_anims.h,
 5F8341,call,5F8250,#1,1,pass,loop,,5F8310,,,,,
 5F83D0,call,5F8390,#1,1,pass,loop,,5F83C0,,,,,
 5F84C0,call,5F8390,#1,1,pass,loop,,5F84B0,,,,,3F2E00
@@ -1863,7 +1863,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 615D0C,call,615B00,leacalc@615D05,,data,,,,,,,,
 615D70,call,615B00,#1,1,pass,loop,,615D60,,,,,44A0F0
 615E28,call,615B00,#1,1,pass,loop,,615DC0,"615E2D add esi, -1",,,,1BD580 1BD590 20C9D0
-615F53,call,615B00,#1,1,pass,loop,,615E70,"615E81 movss dword ptr [rbx + 0xb4], xmm0 (read-modify-write) | 615EC1 movss dword ptr [rbp + 0xb4], xmm0 (read-modify-write) | 615F0A addss xmm10, xmm7 (carried) | 615EA6 inc edi",,,44A160 443C40 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,13F2E0 1BD580 1BD590 20C9D0 44A160
+615F53,call,615B00,#1,1,pass,loop,,615E70,"615E81 movss dword ptr [rbx + 0xb4], xmm0 (read-modify-write) | 615EC1 movss dword ptr [rbp + 0xb4], xmm0 (read-modify-write) | 615F0A addss xmm10, xmm7 (carried) | 615EA6 inc edi",,,44A160 443C40 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,13F2E0 1BD580 1BD590 20C9D0 44A160
 615F80,call,615B00,#1,1,pass,loop,,615F70,,,,,
 61615C,call,616100,#1E,30,timed,,,,,,,,
 616210,call,616100,#1,1,pass,loop,,616200,,,,,3F31F0
@@ -1876,9 +1876,9 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 616CFA,call,616980,#3C,60,timed,,,,,,,,
 616D50,call,616980,#1,1,pass,loop,,616D40,,,,,
 616E82,call,616E60,#2D,45,timed,,,,,,,,
-616EF0,call,616E60,#1,1,pass,loop,,616EE0,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+616EF0,call,616E60,#1,1,pass,loop,,616EE0,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 61700D,call,616F90,#1,1,pass,loop,,616FA0,,,,,3F3190 3F31F0 4561D0
-617070,call,616F90,#1,1,pass,loop,,617060,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+617070,call,616F90,#1,1,pass,loop,,617060,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 6171D0,call,617190,#1E,30,timed,,,,,,,,
 617260,call,617190,#1,1,pass,loop,,617250,,,,,
 617290,call,617190,#1,1,pass,loop,,617280,,,,,
@@ -1966,7 +1966,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 625C40,call,625BB0,#1,1,pass,loop,,625C30,,,,,3F0650 3F3170 3F3380 3F4900 404760 4561C0 456520 4567B0 49D8F0
 625FFE,call,625FD0,#1E,30,timed,,,,,,,,
 62605F,call,625FD0,#3C,60,timed,,,,,,,,
-62671D,call,6262D0,#1,1,pass,loop,,626390,"6263C9 movss dword ptr [rcx + 8], xmm0 (read-modify-write) | 6263EE movss dword ptr [rcx + 8], xmm0 (read-modify-write) | 6264EB dec byte ptr [rcx + 0x14f] | 626518 mov byte ptr [rax + 0x150], cl (read-modify-write) | 626524 add byte ptr [rax + 0x14f], 5 | 62668E mov byte ptr [rcx + 0x155], al (read-modify-write)",,61F070 1B54E0 > 1B2A50 > 1B2AA7 mode byte,622870 622933 phase_steps.h | 61F070 1B54E0 > 1B2A50 > 1B2AC3 world_anims.h,1690C0 1B19E0 3EF3C0 3F0650 3F3170 3F4900 403D40 4049B0 404A00 4561C0 4561D0 456520 4567B0 481A10 61EFC0 61F070 61F080 61F0C0 61F530 622870 623000 623540
+62671D,call,6262D0,#1,1,pass,loop,,626390,"6263C9 movss dword ptr [rcx + 8], xmm0 (read-modify-write) | 6263EE movss dword ptr [rcx + 8], xmm0 (read-modify-write) | 6264EB dec byte ptr [rcx + 0x14f] | 626518 mov byte ptr [rax + 0x150], cl (read-modify-write) | 626524 add byte ptr [rax + 0x14f], 5 | 62668E mov byte ptr [rcx + 0x155], al (read-modify-write)",,61F070 1B54E0 > 1B2A50 > 1B2AA7 mode byte,direct 6263C0 world_anims.h | direct 626404 world_anims.h call | 622870 622933 phase_steps.h | direct 626688 world_anims.h | direct 62668A world_anims.h | direct 62668C world_anims.h | 61F070 1B54E0 > 1B2A50 > 1B2AA7 world_anims.h,1690C0 1B19E0 3EF3C0 3F0650 3F3170 3F4900 403D40 4049B0 404A00 4561C0 4561D0 456520 4567B0 481A10 61EFC0 61F070 61F080 61F0C0 61F530 622870 623000 623540
 6268BA,call,6267A0,#1E,30,timed,,,,,,,,
 626956,call,6267A0,#2D,45,timed,,,,,,,,
 626CD1,call,626A00,#1,1,pass,loop,,626B32,"626BA8 movss dword ptr [rdx + 0x144], xmm1 (read-modify-write) | 626BB2 movss dword ptr [rdx + 0x144], xmm2 (read-modify-write) | 626BE8 movss dword ptr [rcx + 8], xmm0 (read-modify-write) | 626C14 movss dword ptr [rcx + 8], xmm0 (read-modify-write) | 626C47 movss dword ptr [rcx + 8], xmm0 (read-modify-write) | 626C8C movss dword ptr [rcx + 8], xmm0 (read-modify-write) | 626C0E inc bl",,,,1B19E0 481A10 623000 623540
@@ -1985,11 +1985,11 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 627490,call,627390,#1,1,pass,loop,,627480,,,,,
 627550,call,627390,#1,1,pass,loop,,627540,,,,,
 6275C2,call,6275A0,#2D,45,timed,,,,,,,,
-627630,call,6275A0,#1,1,pass,loop,,627620,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+627630,call,6275A0,#1,1,pass,loop,,627620,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 62774D,call,6276D0,#1,1,pass,loop,,6276E0,,,,,3F3190 3F31F0 4561D0
-6277B0,call,6276D0,#1,1,pass,loop,,6277A0,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+6277B0,call,6276D0,#1,1,pass,loop,,6277A0,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 627930,call,627870,#1,1,pass,loop,,627920,,,,,
-627B68,call,6279F0,#1,1,pass,loop,,627A60,627B2C inc ebx,,3E2A90 3E2ABB 60 fps flag,,3E2A90 3E2B50 3F3BC0 481570
+627B68,call,6279F0,#1,1,pass,loop,,627A60,627B2C inc ebx,,3E2A90 3E2ABB 60 fps flag,3E2A90 3E2ACE world_anims.h,3E2A90 3E2B50 3F3BC0 481570
 627B82,call,6279F0,#14,20,timed,,,,,,,,
 627BEA,call,6279F0,#1E,30,timed,,,,,,,,
 627D45,call,627C20,#1,1,pass,loop,,627D30,"627D30 sub dword ptr [rax], 1",,,,
@@ -2048,7 +2048,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 636BD0,call,636B20,#1,1,pass,loop,,636BC0,,,,,
 636C85,call,636B20,#F,15,timed,,,,,,,,
 636DE0,call,636CF0,#1,1,pass,loop,,636DD0,,,,,
-63715A,call,637110,#1,1,pass,loop,,637130,637154 inc edi,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,446490 4A0900
+63715A,call,637110,#1,1,pass,loop,,637130,637154 inc edi,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,446490 4A0900
 6372E0,call,637200,#1,1,pass,loop,,6372D0,,,,,
 6374E0,call,637340,#1,1,pass,loop,6373F1 60 fps flag 637411 60 fps flag,6374D0,,,,,639420
 6374FE,call,637340,#5,5,timed,,6373F1 60 fps flag 637411 60 fps flag,,,,,,
@@ -2154,9 +2154,9 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 6426E0,call,6421F0,#1,1,pass,loop,,6426D0,,,,,
 64282D,call,642810,#1E,30,timed,,,,,,,,
 642922,call,642900,#2D,45,timed,,,,,,,,
-642990,call,642900,#1,1,pass,loop,,642980,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+642990,call,642900,#1,1,pass,loop,,642980,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 642AAD,call,642A30,#1,1,pass,loop,,642A40,,,,,3F3190 3F31F0 4561D0
-642B10,call,642A30,#1,1,pass,loop,,642B00,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+642B10,call,642A30,#1,1,pass,loop,,642B00,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 642CD9,call,642C10,#3C,60,timed,,,,,,,,
 642D40,call,642C10,#1,1,pass,loop,,642D30,,,,,44A0F0
 6430FB,call,642C10,#1E,30,timed,,,,,,,,
@@ -2237,7 +2237,7 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 64DB10,call,64D740,#1,1,pass,loop,,64DB00,,,,,
 64DBDA,call,64D740,#3C,60,timed,,,,,,,,
 64DD9D,call,64DD20,#1,1,pass,loop,,64DD30,,,,,3F3190 3F31F0 4561D0
-64DE00,call,64DD20,#1,1,pass,loop,,64DDF0,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+64DE00,call,64DD20,#1,1,pass,loop,,64DDF0,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 64DF2C,call,64DEA0,#1E,30,timed,,,,,,,,
 64DFC1,call,64DEA0,#1,1,pass,loop,,64DFA1,,,,,3E2B50
 64E277,call,64E0B0,#1,1,pass,,,,,,,,
@@ -2317,9 +2317,9 @@ site,kind,function,length,value,cls,loop,rate_reads,head,steps,pad,rate,patched,
 657CD4,call,657CC0,#1E,30,timed,,,,,,,,
 657D54,call,657D40,#1E,30,timed,,,,,,,,
 657DD4,call,657DC0,#3C,60,timed,,,,,,,,
-657EC0,call,657E60,#1,1,pass,loop,,657EB0,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+657EC0,call,657E60,#1,1,pass,loop,,657EB0,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 657EF0,call,657E60,#3C,60,timed,,,,,,,,
-657F80,call,657F20,#1,1,pass,loop,,657F70,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444190 > 4518E0 > 453620 > D720 > F2A8 > 52898 > 53194 > 1E69C > 4B9A8 > 4C2E0 > 1E2E0 > 1D8B8 > 1E2B0 > 1D1F4 > 1D601 phase_steps.h,4A0900
+657F80,call,657F20,#1,1,pass,loop,,657F70,,4A0900 13A7D0 > 13A841,4A0900 4763F0 > 4769E3 mode byte,4A0900 44A000 > 443710 > 443AF0 > 4437A0 > 4442A0 > 444301 world_anims.h,4A0900
 657FB0,call,657F20,#3C,60,timed,,,,,,,,
 658082,call,658000,#1E,30,timed,,,,,,,,
 658F90,call,658F50,#1,1,pass,loop,,658F80,,,,,

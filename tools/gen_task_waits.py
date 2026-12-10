@@ -18,31 +18,45 @@ around each one on a cycle (tools/task_wait_loops.py). This converts:
           pass counter; or a call of a reviewed stepping callee), with
           nothing in the loop or below it that reads the pad, reads a rate
           global or is already patched, except below a callee read by hand
-          (CALLEES_REVIEWED). Its wait(1) becomes wait(N): one pass a stock
+          (CALLEES_REVIEWED). Its wait(1) is paced (below): one pass a stock
           tick, stock's steps at stock's cadence. A constant pause in such a
           loop, or in a poll, is converted as a pause unless the loop reads a
           rate global or reaches patched code (the pad does not matter to a
           pause: stock checks the pad no more often).
 
 Each such call's rel32 is retargeted at one of two entries of a shared stub
-that multiplies the length by N, the ticks per stock tick of the stock context
-(as the phase steps' N), caps it at the word's 0xFFFF and jumps on to the
-wait; the return address stays the caller's. At N = 1 the stub hands the
-length on untouched. The pause entry counts the pauses and their stock ticks,
-the loop entry the passes, for the log.
+that tags the task: it sets the byte at +14 of the task's entry (cTaskEntry,
+0x70 bytes, a hole between the countdown at +12 and the handler at +18 that
+nothing reads; cTaskManager's init zeroes it) and jumps on to the wait with
+the length, every register and the return address as it found them. The
+pause entry counts the pauses and their stock ticks, the loop entry the
+passes, for the log.
+
+cTaskManager::step's countdown (4566C6: add word [+12], 0xFFFF; wake at 0)
+becomes a gate: a tagged task's countdown steps only on a tick the pool's skip
+byte is 0 (a stock tick: at a fixed rate one tick in N, under VariableDt the
+tick a stock pulse lands), and holds otherwise, neither stepping nor waking.
+An untagged task steps every tick, and so does any task with its kill flag
+(+20) set, so that KillAllAndRun's countdown of 1 wakes it in the same run. A
+task the gate wakes loses its tag. A task restarted on its entry (state 2:
+the step's call of the fiber setup at 45668E, retargeted) loses it too, so a
+stale tag cannot pace a new task's waits. With the skip byte 0 on every tick
+(N = 1, the fix off or muted) the gate is the original countdown.
 
 The skip latch. The event camera sequencer (4A0900, in CALLEES_REVIEWED)
 checks the skip button through main+13A7D0, which arms on the button's press
-edge: a word the pad sets for one tick (main+B6B0D0..DF). A loop converted to
-one pass a stock tick would see a press only if it fell on its tick. So the
-task manager's call in flower_tick (4B6652, after the pad update at 4B6639 and
-before any task runs) is retargeted at a stub that keeps the press words of
-the last four ticks, and main+13A7D0's two reads of them (a lea for the
-LargeBitElement it builds, a mov of the upper word) become windows that OR in
-those of the previous N - 1 ticks. A reader once a stock tick then sees every
-press once; at N = 1 the OR is zero and the reads are the originals. When the
-skip check disarms (its armed byte main+7E6010 falls), the presses before
-that tick are forgotten, so the press that skipped cannot arm it again.
+edge: a word the pad sets for one tick (main+B6B0D0..DF). A loop paced to one
+pass a stock tick would see a press only if it fell on its tick. So the task
+manager's call in flower_tick (4B6652, after the pad update at 4B6639 and
+before any task runs) is retargeted at a stub that accumulates the press
+words since the last stock tick, and main+13A7D0's two reads of them (a lea
+for the LargeBitElement it builds, a mov of the upper word) become windows
+that OR the accumulated words in. The accumulator starts over on the tick
+after a stock tick, so a reader once a stock tick sees every press once; with
+the skip byte 0 on every tick it holds only the live words and the reads are
+the originals. When the skip check disarms (its armed byte main+7E6010 falls),
+the presses before that tick are forgotten, so the press that skipped cannot
+arm it again.
 
 Not converted, and why (task_waits.csv has every call):
   a poll's wait(1)  looks right at any rate; converted, it would miss a state
@@ -73,6 +87,15 @@ AUDITED_MAIN_SHA1 = "703d292ab2cb50cc9e237e44722dec51d956b79c"
 WAIT = stw.WAIT
 TASK_MANAGER = 0x456530
 TICK_CALL = 0x4B6652          # flower_tick: call cTaskManager's per-tick run
+STEP_GATE = 0x4566C6          # cTaskManager::step, state 1: the countdown
+STEP_GATE_LEN = 11            # mov eax, 0xFFFF / add word [rbx+12], ax / jne 456703
+STEP_HOLD = 0x456703          # the step's common tail: still waiting
+STEP_WAKE = 0x4566D1          # the step's wake path
+STEP_GATE_BYTES = bytes.fromhex("B8FFFF0000" "66014312" "7532")
+START_CALL = 0x45668E         # cTaskManager::step, state 2: call the fiber setup
+FIBER_SETUP = 0x4560E0
+TAG = 0x14                    # cTaskEntry +14: the pace tag (an unused hole)
+KILL = 0x20                   # cTaskEntry +20: kill requested
 PRESS_LO, PRESS_HI = 0xB6B0D0, 0xB6B0D8
 SKIP_STATE = 0x7E6010         # main+13A7D0's state: [0] armed
 SKIP_READS = {0x13A841: "lea r8, [rip + press]", 0x13A853: "mov rax, qword ptr [rip + press + 8]"}
@@ -170,13 +193,15 @@ def paced_evidence(e):
     a = int(p[1], 16)
     return any(lo <= a < hi for lo, hi in _PACED)
 
-# pool: [0] N, [4] pauses scaled, [8] calls at N = 1, [0xC] stock ticks the
-# scaled pauses asked for, [0x10] loop passes at one a stock tick, [0x14] the
-# skip check's armed byte at the last tick, [0x20] the press words of the
-# previous N - 1 ticks ORed, [0x30] the last four ticks' press words (ring,
-# newest first), [0x70] the lea window's copy of the press words; code from 0x80
-N_OFFSET, SCALED_OFFSET, PLAIN_OFFSET, TICKS_OFFSET = 0, 4, 8, 0xC
-LOOPS_OFFSET, ARMED_OFFSET, HIST_OFFSET, RING_OFFSET, SCRATCH_OFFSET = 0x10, 0x14, 0x20, 0x30, 0x70
+# pool: [0] the skip byte (0: a stock tick, the countdowns step; 1: hold),
+# [1] the skip check's armed byte at the last tick, [2] the skip byte at the
+# last tick, [4] pauses tagged, [8] stock ticks they asked for, [0xC] loop
+# passes tagged, [0x10] ticks a tagged countdown was held, [0x20] the press
+# words accumulated since the last stock tick (16 bytes), [0x70] the lea
+# window's copy of the press words; code from 0x80
+SKIP_OFFSET, ARMED_OFFSET, LAST_SKIP_OFFSET = 0, 1, 2
+PAUSES_OFFSET, TICKS_OFFSET, LOOPS_OFFSET, HELD_OFFSET = 4, 8, 0xC, 0x10
+ACC_OFFSET, SCRATCH_OFFSET = 0x20, 0x70
 CODE_OFFSET = 0x80
 ENTRY_PAUSE, ENTRY_LOOP = 0, 1
 
@@ -223,93 +248,92 @@ def select(rows):
 
 
 def emit_stubs(pool):
-    """the wait's two entries, the tick stub, the skip check's two windows:
-    {name: pool offset}"""
+    """the wait's two entries, the restart stub, the step's gate, the tick
+    stub, the skip check's two windows: {name: pool offset}"""
     at = {}
-    # -- pause entry: edx = N == 1 ? edx : min(edx * N, 0xFFFF); counted -----
+    # -- pause entry: tag the task, count, on to the wait --------------------
+    # every register, the flags and the return address as it found them
     at["pause"] = pool.here()
-    pool.pool_rel32(b"\x83\x3D", N_OFFSET, trailing=b"\x01")    # cmp dword [N], 1
-    pool.emit(b"\x75\x00")                                       # jne scale
-    jne = len(pool.code)
-    pool.pool_rel32(b"\xF0\xFF\x05", PLAIN_OFFSET)               # lock inc dword [plain]
-    pool.game_rel32(b"\xE9", WAIT)                               # jmp wait
-    pool.code[jne - 1] = len(pool.code) - jne
-    pool.pool_rel32(b"\xF0\xFF\x05", SCALED_OFFSET)              # scale: lock inc [scaled]
+    pool.emit(b"\xC6\x41" + bytes([TAG]) + b"\x01")             # mov byte [rcx + 14], 1
+    pool.emit(b"\x9C")                                           # pushfq
+    pool.pool_rel32(b"\xF0\xFF\x05", PAUSES_OFFSET)              # lock inc dword [pauses]
     pool.pool_rel32(b"\xF0\x01\x15", TICKS_OFFSET)               # lock add [ticks], edx
-    common = pool.here()
-    pool.pool_rel32(b"\x8B\x05", N_OFFSET)                       # common: mov eax, [N]
-    pool.emit(b"\x0F\xAF\xC2")                                   # imul eax, edx
-    pool.emit(b"\x3D\xFF\xFF\x00\x00")                           # cmp eax, 0xFFFF
-    pool.emit(b"\x76\x05")                                       # jbe ok
-    pool.emit(b"\xB8\xFF\xFF\x00\x00")                           # mov eax, 0xFFFF
-    pool.emit(b"\x8B\xD0")                                       # ok: mov edx, eax
+    pool.emit(b"\x9D")                                           # popfq
     pool.game_rel32(b"\xE9", WAIT)                               # jmp wait
     # -- loop entry: the same, counted as a pass ---------------------------
     at["loop"] = pool.here()
-    pool.pool_rel32(b"\x83\x3D", N_OFFSET, trailing=b"\x01")    # cmp dword [N], 1
-    pool.emit(b"\x75\x00")                                       # jne lscale
-    jne = len(pool.code)
-    pool.pool_rel32(b"\xF0\xFF\x05", PLAIN_OFFSET)               # lock inc dword [plain]
+    pool.emit(b"\xC6\x41" + bytes([TAG]) + b"\x01")             # mov byte [rcx + 14], 1
+    pool.emit(b"\x9C")                                           # pushfq
+    pool.pool_rel32(b"\xF0\xFF\x05", LOOPS_OFFSET)               # lock inc dword [loops]
+    pool.emit(b"\x9D")                                           # popfq
     pool.game_rel32(b"\xE9", WAIT)                               # jmp wait
-    pool.code[jne - 1] = len(pool.code) - jne
-    pool.pool_rel32(b"\xF0\xFF\x05", LOOPS_OFFSET)               # lscale: lock inc [loops]
-    pool.emit(b"\xE9")                                           # jmp common
-    pool.emit(struct.pack("<i", common - (pool.here() + 4)))
+    # -- restart: the step's call of the fiber setup (rcx = the entry) -------
+    at["start"] = pool.here()
+    pool.emit(b"\xC6\x41" + bytes([TAG]) + b"\x00")             # mov byte [rcx + 14], 0
+    pool.game_rel32(b"\xE9", FIBER_SETUP)                        # jmp the fiber setup
+    # -- the step's countdown (rbx = the entry; rax, flags dead) -------------
+    at["gate"] = pool.here()
+    pool.emit(b"\x80\x7B" + bytes([KILL]) + b"\x00")            # cmp byte [rbx + 20], 0
+    pool.emit(b"\x75\x00")                                       # jne do
+    j1 = len(pool.code)
+    pool.emit(b"\x80\x7B" + bytes([TAG]) + b"\x00")             # cmp byte [rbx + 14], 0
+    pool.emit(b"\x74\x00")                                       # je do
+    j2 = len(pool.code)
+    pool.pool_rel32(b"\x80\x3D", SKIP_OFFSET, trailing=b"\x00")  # cmp byte [skip], 0
+    pool.emit(b"\x74\x00")                                       # je do
+    j3 = len(pool.code)
+    pool.pool_rel32(b"\xFF\x05", HELD_OFFSET)                    # inc dword [held]
+    pool.game_rel32(b"\xE9", STEP_HOLD)                          # jmp 456703: held
+    for j in (j1, j2, j3):
+        pool.code[j - 1] = len(pool.code) - j
+    pool.emit(b"\xB8\xFF\xFF\x00\x00")                           # do: mov eax, 0xFFFF
+    pool.emit(b"\x66\x01\x43\x12")                               # add word [rbx + 12], ax
+    pool.game_rel32(b"\x0F\x85", STEP_HOLD)                      # jne 456703: still waiting
+    pool.emit(b"\xC6\x43" + bytes([TAG]) + b"\x00")             # mov byte [rbx + 14], 0
+    pool.game_rel32(b"\xE9", STEP_WAKE)                          # jmp 4566D1: wake
     # -- tick stub: in place of flower_tick's call of the task manager -------
     # keeps rcx (the manager), rdx, r8, r9 and every callee-saved register;
-    # uses rax, r10, r11 and the flags, which the call clobbers anyway
+    # uses rax, r10 and the flags, which the call clobbers anyway
     at["tick"] = pool.here()
-    for dst, src in ((0x30, 0x20), (0x38, 0x28), (0x20, 0x10), (0x28, 0x18),
-                     (0x10, 0x00), (0x18, 0x08)):
-        pool.pool_rel32(b"\x48\x8B\x05", RING_OFFSET + src)      # mov rax, [ring + src]
-        pool.pool_rel32(b"\x48\x89\x05", RING_OFFSET + dst)      # mov [ring + dst], rax
-    pool.game_rel32(b"\x48\x8B\x05", PRESS_LO)                   # mov rax, [press]
-    pool.pool_rel32(b"\x48\x89\x05", RING_OFFSET)                # mov [ring], rax
-    pool.game_rel32(b"\x48\x8B\x05", PRESS_HI)                   # mov rax, [press + 8]
-    pool.pool_rel32(b"\x48\x89\x05", RING_OFFSET + 8)            # mov [ring + 8], rax
     pool.game_rel32(b"\x0F\xB6\x05", SKIP_STATE)                 # movzx eax, byte [armed]
-    pool.pool_rel32(b"\x44\x8B\x15", ARMED_OFFSET)               # mov r10d, [was armed]
-    pool.pool_rel32(b"\x89\x05", ARMED_OFFSET)                   # mov [was armed], eax
+    pool.pool_rel32(b"\x44\x0F\xB6\x15", ARMED_OFFSET)           # movzx r10d, byte [was armed]
+    pool.pool_rel32(b"\x88\x05", ARMED_OFFSET)                   # mov [was armed], al
     pool.emit(b"\x45\x85\xD2")                                   # test r10d, r10d
-    pool.emit(b"\x74\x00")                                       # jz keep
+    pool.emit(b"\x74\x00")                                       # jz last
     jz = len(pool.code)
     pool.emit(b"\x85\xC0")                                       # test eax, eax
-    pool.emit(b"\x75\x00")                                       # jnz keep
-    jnz = len(pool.code)
-    pool.emit(b"\x33\xC0")                                       # xor eax, eax
-    for off in range(0x10, 0x40, 8):
-        pool.pool_rel32(b"\x48\x89\x05", RING_OFFSET + off)      # mov [ring + off], rax
+    pool.emit(b"\x74\x00")                                       # jz clear: it disarmed
+    jclr = len(pool.code)
     pool.code[jz - 1] = len(pool.code) - jz
-    pool.code[jnz - 1] = len(pool.code) - jnz
-    pool.emit(b"\x33\xC0")                                       # keep: xor eax, eax
-    pool.emit(b"\x45\x33\xD2")                                   # xor r10d, r10d
-    pool.pool_rel32(b"\x44\x8B\x1D", N_OFFSET)                   # mov r11d, [N]
-    jbs = []
-    for k in (1, 2, 3):
-        pool.emit(b"\x41\x83\xFB" + bytes([k + 1]))              # cmp r11d, k + 1
-        pool.emit(b"\x72\x00")                                   # jb done
-        jbs.append(len(pool.code))
-        pool.pool_rel32(b"\x48\x0B\x05", RING_OFFSET + 0x10 * k)       # or rax, [ring k]
-        pool.pool_rel32(b"\x4C\x0B\x15", RING_OFFSET + 0x10 * k + 8)   # or r10, [ring k + 8]
-    for j in jbs:
-        pool.code[j - 1] = len(pool.code) - j
-    pool.pool_rel32(b"\x48\x89\x05", HIST_OFFSET)                # done: mov [hist], rax
-    pool.pool_rel32(b"\x4C\x89\x15", HIST_OFFSET + 8)            # mov [hist + 8], r10
+    pool.pool_rel32(b"\x80\x3D", LAST_SKIP_OFFSET, trailing=b"\x00")  # last: cmp [last skip], 0
+    pool.emit(b"\x75\x00")                                       # jne keep
+    jkeep = len(pool.code)
+    pool.code[jclr - 1] = len(pool.code) - jclr
+    pool.emit(b"\x33\xC0")                                       # clear: xor eax, eax
+    pool.pool_rel32(b"\x48\x89\x05", ACC_OFFSET)                 # mov [acc], rax
+    pool.pool_rel32(b"\x48\x89\x05", ACC_OFFSET + 8)             # mov [acc + 8], rax
+    pool.code[jkeep - 1] = len(pool.code) - jkeep
+    pool.game_rel32(b"\x48\x8B\x05", PRESS_LO)                   # keep: mov rax, [press]
+    pool.pool_rel32(b"\x48\x09\x05", ACC_OFFSET)                 # or [acc], rax
+    pool.game_rel32(b"\x48\x8B\x05", PRESS_HI)                   # mov rax, [press + 8]
+    pool.pool_rel32(b"\x48\x09\x05", ACC_OFFSET + 8)             # or [acc + 8], rax
+    pool.pool_rel32(b"\x0F\xB6\x05", SKIP_OFFSET)                # movzx eax, byte [skip]
+    pool.pool_rel32(b"\x88\x05", LAST_SKIP_OFFSET)               # mov [last skip], al
     pool.game_rel32(b"\xE9", TASK_MANAGER)                       # jmp the task manager
-    # -- window at 13A841: r8 = a copy of the press words ORed with the history
+    # -- window at 13A841: r8 = a copy of the press words ORed with the acc --
     at["lea"] = pool.here()
     pool.game_rel32(b"\x4C\x8B\x05", PRESS_LO)                   # mov r8, [press]
-    pool.pool_rel32(b"\x4C\x0B\x05", HIST_OFFSET)                # or r8, [hist]
+    pool.pool_rel32(b"\x4C\x0B\x05", ACC_OFFSET)                 # or r8, [acc]
     pool.pool_rel32(b"\x4C\x89\x05", SCRATCH_OFFSET)             # mov [copy], r8
     pool.game_rel32(b"\x4C\x8B\x05", PRESS_HI)                   # mov r8, [press + 8]
-    pool.pool_rel32(b"\x4C\x0B\x05", HIST_OFFSET + 8)            # or r8, [hist + 8]
+    pool.pool_rel32(b"\x4C\x0B\x05", ACC_OFFSET + 8)             # or r8, [acc + 8]
     pool.pool_rel32(b"\x4C\x89\x05", SCRATCH_OFFSET + 8)         # mov [copy + 8], r8
     pool.pool_rel32(b"\x4C\x8D\x05", SCRATCH_OFFSET)             # lea r8, [copy]
     pool.game_rel32(b"\xE9", 0x13A848)                           # jmp back
-    # -- window at 13A853: rax = the upper press word ORed with its history
+    # -- window at 13A853: rax = the upper press word ORed with the acc ------
     at["mov"] = pool.here()
     pool.game_rel32(b"\x48\x8B\x05", PRESS_HI)                   # mov rax, [press + 8]
-    pool.pool_rel32(b"\x48\x0B\x05", HIST_OFFSET + 8)            # or rax, [hist + 8]
+    pool.pool_rel32(b"\x48\x0B\x05", ACC_OFFSET + 8)             # or rax, [acc + 8]
     pool.game_rel32(b"\xE9", 0x13A85A)                           # jmp back
     return at
 
@@ -339,10 +363,31 @@ def check_windows(img, secs, problems):
         if any(x in tr.RELOCATED for x in range(rva, rva + 7)):
             problems.append("%X: holds a base relocation" % rva)
         out.append((rva, bytes(img[rva:rva + 7])))
+    # the step's countdown: its 11 bytes, only its first a branch target (the
+    # step's je from 456617), no relocation
+    gate = bytes(img[STEP_GATE:STEP_GATE + STEP_GATE_LEN])
+    if gate != STEP_GATE_BYTES:
+        problems.append("%X: the step's countdown is %s" % (STEP_GATE, gate.hex()))
+    inner = set(range(STEP_GATE + 1, STEP_GATE + STEP_GATE_LEN))
+    if inner & (targets | switch):
+        problems.append("%X: a branch lands inside the step's countdown" % STEP_GATE)
+    if STEP_WAKE != STEP_GATE + STEP_GATE_LEN or \
+            bytes(img[STEP_WAKE:STEP_WAKE + 5]) != b"\xB8\x7F\x00\x00\x00":
+        problems.append("%X is not the step's wake path" % STEP_WAKE)
+    if bytes(img[STEP_HOLD:STEP_HOLD + 5]) != b"\x66\x83\x7B\x10\x7F":
+        problems.append("%X is not the step's tail" % STEP_HOLD)
+    if any(x in tr.RELOCATED for x in range(STEP_GATE, STEP_GATE + STEP_GATE_LEN)):
+        problems.append("%X: the step's countdown holds a base relocation" % STEP_GATE)
+    out.append((STEP_GATE, gate))
+    sb = bytes(img[START_CALL - 3:START_CALL + 5])
+    if sb[:3] != b"\x48\x8B\xCB" or sb[3] != 0xE8 or \
+            START_CALL + 5 + struct.unpack_from("<i", sb, 4)[0] != FIBER_SETUP:
+        problems.append("%X is not the step's mov rcx, rbx / call of the fiber setup" %
+                        START_CALL)
     b = bytes(img[TICK_CALL:TICK_CALL + 5])
     if b[0] != 0xE8 or TICK_CALL + 5 + struct.unpack_from("<i", b, 1)[0] != TASK_MANAGER:
         problems.append("%X is not flower_tick's call of the task manager" % TICK_CALL)
-    return out, b
+    return out, b, sb[3:]
 
 
 def main():
@@ -383,13 +428,14 @@ def main():
             continue
         sites.append((at, b, r, entry, why))
     wprob = []
-    windows, tick_bytes = check_windows(img, secs, wprob)
+    windows, tick_bytes, start_bytes = check_windows(img, secs, wprob)
     refused += [(0, p) for p in wprob]
-    latch = [(TICK_CALL, TICK_CALL + 5)] + [(rva, rva + 7) for rva in SKIP_READS]
+    latch = [(TICK_CALL, TICK_CALL + 5), (START_CALL, START_CALL + 5)] + \
+        [(rva, rva + len(raw)) for rva, raw in windows]
     for a, e, w in protected:
         for lo, hi in latch:
             if a < hi and lo < e:
-                refused.append((lo, "the skip latch overlaps " + w))
+                refused.append((lo, "the gate or the skip latch overlaps " + w))
     for at, why in refused:
         print("REFUSED %X: %s" % (at, why))
     if refused:
@@ -401,32 +447,36 @@ def main():
     lines = ["// Generated by tools/gen_task_waits.py -- do not edit.",
              "// The scripted tasks' pauses at their stock length and their stepping loops at one",
              "// pass a stock tick: each call of the task wait (main+4567C0) the generator",
-             "// selects is retargeted at a stub entry that multiplies its length by N; and the",
-             "// skip latch, which lets the skip check see a press from a converted loop.",
+             "// selects is retargeted at a stub entry that tags the task (cTaskEntry +14), and",
+             "// cTaskManager::step's countdown steps a tagged task only on a stock tick; and",
+             "// the skip latch, which lets the skip check see a press from a paced loop.",
              "// docs/animation/task_waits.csv has every call of the wait and its class.",
              "#pragma once", "#include <cstdint>", "",
              '#define TASK_WAITS_MAIN_SHA1 "%s"' % sha,
              "static const uint32_t kTaskWaitRva = 0x%X;" % WAIT,
-             "static const uint32_t kTaskWaitNOffset = 0x%X;        // uint32 N" % N_OFFSET,
-             "static const uint32_t kTaskWaitScaledOffset = 0x%X;   // pauses scaled" %
-             SCALED_OFFSET,
-             "static const uint32_t kTaskWaitPlainOffset = 0x%X;    // calls at N = 1" %
-             PLAIN_OFFSET,
-             "static const uint32_t kTaskWaitTicksOffset = 0x%X;    // stock ticks the scaled "
-             "pauses asked for" % TICKS_OFFSET,
-             "static const uint32_t kTaskWaitLoopsOffset = 0x%X;   // loop passes scaled" %
+             "static const uint32_t kTaskWaitSkipOffset = 0x%X;     // uint8: 0 a stock tick, "
+             "1 hold" % SKIP_OFFSET,
+             "static const uint32_t kTaskWaitArmedOffset = 0x%X;    // uint8: the skip check's "
+             "armed byte, last tick" % ARMED_OFFSET,
+             "static const uint32_t kTaskWaitLastSkipOffset = 0x%X; // uint8: the skip byte, "
+             "last tick" % LAST_SKIP_OFFSET,
+             "static const uint32_t kTaskWaitPausesOffset = 0x%X;   // pauses tagged" %
+             PAUSES_OFFSET,
+             "static const uint32_t kTaskWaitTicksOffset = 0x%X;    // stock ticks they asked "
+             "for" % TICKS_OFFSET,
+             "static const uint32_t kTaskWaitLoopsOffset = 0x%X;    // loop passes tagged" %
              LOOPS_OFFSET,
-             "static const uint32_t kTaskWaitArmedOffset = 0x%X;   // the skip check's armed "
-             "byte, last tick" % ARMED_OFFSET,
-             "static const uint32_t kTaskWaitHistOffset = 0x%X;    // press words, previous "
-             "N - 1 ticks" % HIST_OFFSET,
-             "static const uint32_t kTaskWaitRingOffset = 0x%X;    // press words, last 4 ticks"
-             % RING_OFFSET,
+             "static const uint32_t kTaskWaitHeldOffset = 0x%X;    // ticks a tagged countdown "
+             "was held" % HELD_OFFSET,
+             "static const uint32_t kTaskWaitAccOffset = 0x%X;     // press words since the "
+             "last stock tick" % ACC_OFFSET,
              "static const uint32_t kTaskWaitScratchOffset = 0x%X; // the lea window's copy" %
              SCRATCH_OFFSET,
              "static const uint32_t kTaskWaitCodeOffset = 0x%X;" % CODE_OFFSET,
              "static const uint32_t kTaskWaitPauseEntry = 0x%X;" % entries["pause"],
              "static const uint32_t kTaskWaitLoopEntry = 0x%X;" % entries["loop"],
+             "static const uint32_t kTaskWaitStartEntry = 0x%X;" % entries["start"],
+             "static const uint32_t kTaskWaitGateEntry = 0x%X;" % entries["gate"],
              "static const uint32_t kTaskWaitTickEntry = 0x%X;" % entries["tick"],
              "static const uint32_t kTaskWaitPoolSize = 0x%X;" % ((size + 15) & ~15), "",
              "static const uint32_t kTaskManagerRva = 0x%X;" % TASK_MANAGER,
@@ -434,10 +484,22 @@ def main():
              "bytes" % PRESS_LO,
              "static const uint32_t kTaskSkipStateRva = 0x%X;       // main+13A7D0's state" %
              SKIP_STATE,
+             "static const uint32_t kTaskEntryTagOffset = 0x%X;     // cTaskEntry: the pace tag"
+             % TAG,
+             "static const uint32_t kTaskEntryKillOffset = 0x%X;    // cTaskEntry: kill requested"
+             % KILL,
+             "static const uint32_t kTaskStepHoldRva = 0x%X;        // the step's tail" % STEP_HOLD,
+             "static const uint32_t kTaskStepWakeRva = 0x%X;        // the step's wake path" %
+             STEP_WAKE,
              "// flower_tick's call of the task manager, retargeted at the tick entry",
              "static const uint32_t kTaskWaitTickCallRva = 0x%X;" % TICK_CALL,
              "static const int32_t kTaskWaitTickCallRel = %d;" %
-             struct.unpack_from("<i", tick_bytes, 1)[0], "",
+             struct.unpack_from("<i", tick_bytes, 1)[0],
+             "// the step's call of the fiber setup (state 2), retargeted at the start entry",
+             "static const uint32_t kTaskWaitStartCallRva = 0x%X;" % START_CALL,
+             "static const uint32_t kTaskFiberSetupRva = 0x%X;" % FIBER_SETUP,
+             "static const int32_t kTaskWaitStartCallRel = %d;" %
+             struct.unpack_from("<i", start_bytes, 1)[0], "",
              "static const uint8_t kTaskWaitCode[] = {"]
     for j in range(0, len(code), 24):
         lines.append("    " + ",".join("0x%02X" % x for x in code[j:j + 24]) + ",")
@@ -446,13 +508,18 @@ def main():
               "static const TaskWaitFixup kTaskWaitFixups[] = {"]
     lines += ["    {0x%X, 0x%X, 0x%X}," % f for f in pool.fixups]
     lines += ["};", "",
-              "// main+13A7D0's two reads of the press words, each replaced by a jmp to its",
-              "// pool code and two int3: the bytes as shipped, the pool offset",
-              "struct TaskWaitWindow { uint32_t rva; uint8_t orig[7]; uint32_t code; };",
+              "// main+13A7D0's two reads of the press words and cTaskManager::step's countdown,",
+              "// each replaced by a jmp to its pool code and int3 to its end: the rva, the",
+              "// length, the bytes as shipped, the pool offset",
+              "struct TaskWaitWindow { uint32_t rva; uint8_t len; uint8_t orig[11]; uint32_t code; };",
               "static const TaskWaitWindow kTaskWaitWindows[] = {"]
-    for (rva, raw), name in zip(windows, ("lea", "mov")):
-        lines.append("    {0x%X, {%s}, 0x%X},  // %s" % (
-            rva, ", ".join("0x%02X" % x for x in raw), entries[name], SKIP_READS[rva]))
+    names = {0x13A841: "lea", 0x13A853: "mov", STEP_GATE: "gate"}
+    notes = dict(SKIP_READS)
+    notes[STEP_GATE] = "mov eax, 0xFFFF / add word ptr [rbx + 0x12], ax / jne 456703"
+    for rva, raw in windows:
+        lines.append("    {0x%X, %d, {%s}, 0x%X},  // %s" % (
+            rva, len(raw), ", ".join("0x%02X" % x for x in raw), entries[names[rva]],
+            notes[rva]))
     lines += ["};", "",
               "// a call (E8) or tail jump (E9) of the wait: its rva, its rel32 as shipped, its",
               "// length in stock ticks (0: not a constant), its opcode, its stub entry",

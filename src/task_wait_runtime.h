@@ -9,53 +9,69 @@
 // task_waits.h: a stub with two entries (a pause, a loop's pass) and the calls
 // of the wait it takes over (task_waits.csv has every call and why the others
 // are left). Each call's rel32 is retargeted at its entry once, at startup,
-// with the game's other threads suspended; after that only the pool's N
-// changes, on the game thread in the per-tick hook. The stub runs on the
-// task's own thread: it multiplies the length by N, caps it at the countdown's
-// 0xFFFF and jumps on to the wait. N is fps over the stock context's rate, the
-// phase steps' N; at N = 1 (30 fps, F9, the timer key muted, FixTaskWaits=0,
-// Passthrough) the stub hands the length on untouched.
+// with the game's other threads suspended. The entry tags the task (a byte in
+// an unused hole of its cTaskEntry, +14) and goes on to the wait with the
+// length as it was. cTaskManager::step's countdown (main+4566C6) becomes a
+// gate: a tagged task's countdown steps only when the pool's skip byte is 0,
+// a stock tick, and is held otherwise; an untagged task, or one being killed,
+// steps every tick; a wake clears the tag, and so does a restart on the entry
+// (the step's call of the fiber setup, retargeted). After install only the
+// skip byte changes, on the game thread in the per-tick hook: at a fixed rate
+// 1 on all but one tick in N (N = fps over the stock context's rate), under
+// VariableDt 1 on every tick no stock pulse lands on (and on a repeated
+// tick). At N = 1 (30 fps, F9, the timer key muted, FixTaskWaits=0,
+// Passthrough) it stays 0 and the gate is the original countdown.
 //
 // The skip latch, installed with them: the event camera sequencer's loops,
 // now one pass a stock tick, check the skip button on its press edge, which
 // lasts a tick. flower_tick's call of the task manager (after the pad update)
-// goes through a stub that keeps the last four ticks' press words, and the
-// skip check's two reads of them OR in those of the previous N - 1 ticks: a
-// reader once a stock tick sees every press once. At N = 1 that OR is zero
-// and the reads are the originals.
+// goes through a stub that accumulates the press words since the last stock
+// tick, and the skip check's two reads of them OR the accumulated words in: a
+// reader once a stock tick sees every press once. With the skip byte 0 every
+// tick the accumulator holds only the live words and the reads are the
+// originals.
 #include "task_waits.h"
 
 static constexpr int kTwSites = (int)(sizeof(kTaskWaitSites) / sizeof(kTaskWaitSites[0]));
 static constexpr int kTwWindows = (int)(sizeof(kTaskWaitWindows) / sizeof(kTaskWaitWindows[0]));
-// the group: every call, then the task manager's call, then the windows
-static constexpr int kTwWrites = kTwSites + 1 + kTwWindows;
+// the group: every call, the task manager's call and the step's call of the
+// fiber setup (each a rel32), then the windows
+static constexpr int kTwCalls = kTwSites + 2;
+static constexpr int kTwWrites = kTwCalls + kTwWindows;
 static uint8_t* g_twPool = nullptr;
 static bool g_twReady = false;
 static int g_twKept = 0;
-static volatile LONG g_twN = 1;
-static volatile LONG g_twChanges = 0;
+static volatile LONG g_twOn = 0;       // the gate paces: the fix is on and has a stock context
+static volatile LONG g_twChanges = 0;  // every tick g_twOn changed
 
-// N for this tick: fps over the stock context's rate while the fix is on.
-static unsigned taskWaitsN() {
+// Whether the gate paces this tick: the fix on, a stock context to follow.
+static bool taskWaitsOn() {
     if (!g_twReady || !g_fcHooked || !g_cfg.fixTaskWaits || g_cfg.passthrough || !g_fps60 ||
         g_timerFixMuted || !g_shadowOn || !g_shadowMode) {
-        return 1;
+        return false;
     }
     uint8_t mode = *g_shadowMode;
-    if (mode != 1 && mode != 2) {
-        return 1;  // no stock context: the original lengths
-    }
-    unsigned fps = g_fpsImmsFast ? 120u : 60u;
-    return fps / (mode == 1 ? 60u : 30u);
+    return mode == 1 || mode == 2;  // no stock context: every countdown steps every tick
 }
 
-// From the per-tick hook, before the tick's tasks run.
-static void updateTaskWaits() {
+// From the per-tick hook, before the tick's tasks run: the skip byte for this
+// tick, written every tick (0 whenever the gate does not pace).
+static void updateTaskWaits(uint32_t fc, bool dupFrame) {
     if (!g_twPool) return;
-    unsigned n = taskWaitsN();
-    if (n != (unsigned)g_twN) {
-        *(volatile uint32_t*)(g_twPool + kTaskWaitNOffset) = n;
-        InterlockedExchange(&g_twN, (LONG)n);
+    const bool on = taskWaitsOn();
+    uint8_t skip = 0;
+    if (on) {
+        if (g_cfg.variableDt) {
+            skip = (!g_frameClock.pulseCtx || dupFrame) ? 1 : 0;
+        } else {
+            unsigned fps = g_fpsImmsFast ? 120u : 60u;
+            unsigned n = fps / (*g_shadowMode == 1 ? 60u : 30u);
+            skip = (n > 1 && (fc & (n - 1))) ? 1 : 0;
+        }
+    }
+    *(volatile uint8_t*)(g_twPool + kTaskWaitSkipOffset) = skip;
+    if ((LONG)on != g_twOn) {
+        InterlockedExchange(&g_twOn, (LONG)on);
         InterlockedIncrement(&g_twChanges);
     }
 }
@@ -65,12 +81,14 @@ static const char* taskWaitState() {
     if (!g_twReady || !g_fcHooked) return "NOT INSTALLED";
     if (!g_fps60) return "stock";
     if (g_timerFixMuted) return "MUTED";
-    return "on";
+    if (!g_shadowOn || !g_shadowMode || (*g_shadowMode != 1 && *g_shadowMode != 2))
+        return "NO CONTEXT";
+    return g_cfg.variableDt ? "on(variable)" : "on";
 }
 
 // From the watcher once per status interval: how many of the taken-over
-// pauses began, scaled or not, the stock ticks the scaled ones asked for, and
-// the loop passes made at one a stock tick.
+// pauses began and the stock ticks they asked for, the loop passes made, and
+// the ticks a tagged countdown was held.
 static uint32_t g_twPrev[4] = {};
 static bool g_twPrevOk = false;
 static LONG g_twPrevChanges = 0;
@@ -78,24 +96,29 @@ static void measureTaskWaits(LONGLONG now) {
     (void)now;
     if (!g_twPool) return;
     const volatile uint32_t* p = (const volatile uint32_t*)g_twPool;
-    uint32_t cur[4] = {p[kTaskWaitScaledOffset / 4], p[kTaskWaitPlainOffset / 4],
-                       p[kTaskWaitTicksOffset / 4], p[kTaskWaitLoopsOffset / 4]};
-    uint32_t ds = cur[0] - g_twPrev[0], dp = cur[1] - g_twPrev[1];
-    uint32_t dt = cur[2] - g_twPrev[2], dl = cur[3] - g_twPrev[3];
+    uint32_t cur[4] = {p[kTaskWaitPausesOffset / 4], p[kTaskWaitTicksOffset / 4],
+                       p[kTaskWaitLoopsOffset / 4], p[kTaskWaitHeldOffset / 4]};
+    uint32_t dp = cur[0] - g_twPrev[0], dt = cur[1] - g_twPrev[1];
+    uint32_t dl = cur[2] - g_twPrev[2], dh = cur[3] - g_twPrev[3];
     bool ok = g_twPrevOk;
     bool changed = g_twChanges != g_twPrevChanges;
     memcpy(g_twPrev, cur, sizeof(cur));
     g_twPrevOk = true;
     g_twPrevChanges = g_twChanges;
-    if (!ok || (!ds && !dp && !dl)) return;  // no scripted pause or loop: nothing to say
-    logf("task waits: %s /%ld | %u pauses scaled (%u stock ticks, %.2f s at stock 30), %u loop "
-         "passes at one a stock tick, %u calls at their shipped length%s", taskWaitState(),
-         (long)g_twN, ds, dt, dt / 30.0, dl, dp, changed ? " | N changed in the interval" : "");
+    if (!ok || (!dp && !dl)) return;  // no scripted pause or loop: nothing to say
+    logf("task waits: %s | %u pauses (%u stock ticks, %.2f s at stock 30), %u loop passes, "
+         "%u countdown ticks held%s", taskWaitState(), dp, dt, dt / 30.0, dl, dh,
+         changed ? " | pacing switched in the interval" : "");
 }
 
-// The group's writes, in order, into caller-owned storage.
+// The group's writes, in order, into caller-owned storage: every call, the
+// task manager's call, the step's call of the fiber setup, then the windows
+// (the skip check's two reads, the step's countdown last). Any prefix is
+// harmless: a tag means nothing until the gate is in, and the skip byte stays
+// 0 unless every write went in.
 static void taskWaitWrites(uint8_t* pool, GroupWrite* writes, uint8_t (*rels)[4],
-                           uint8_t* tickRel, uint8_t (*jumps)[7], bool* ok) {
+                           uint8_t* tickRel, uint8_t* startRel, uint8_t (*jumps)[11],
+                           bool* ok) {
     for (int i = 0; i < kTwSites; i++) {
         const auto& s = kTaskWaitSites[i];
         uint32_t entry = s.entry ? kTaskWaitLoopEntry : kTaskWaitPauseEntry;
@@ -104,12 +127,16 @@ static void taskWaitWrites(uint8_t* pool, GroupWrite* writes, uint8_t (*rels)[4]
     }
     *ok &= putRel32(g_eng.main + kTaskWaitTickCallRva + 5, pool + kTaskWaitTickEntry, tickRel);
     writes[kTwSites] = {g_eng.main + kTaskWaitTickCallRva + 1, tickRel, &kTaskWaitTickCallRel, 4};
+    *ok &= putRel32(g_eng.main + kTaskWaitStartCallRva + 5, pool + kTaskWaitStartEntry,
+                    startRel);
+    writes[kTwSites + 1] = {g_eng.main + kTaskWaitStartCallRva + 1, startRel,
+                            &kTaskWaitStartCallRel, 4};
     for (int i = 0; i < kTwWindows; i++) {
         const auto& w = kTaskWaitWindows[i];
         jumps[i][0] = 0xE9;
         *ok &= putRel32(g_eng.main + w.rva + 5, pool + w.code, jumps[i] + 1);
-        jumps[i][5] = jumps[i][6] = 0xCC;
-        writes[kTwSites + 1 + i] = {g_eng.main + w.rva, jumps[i], w.orig, 7};
+        for (int k = 5; k < w.len; k++) jumps[i][k] = 0xCC;
+        writes[kTwCalls + i] = {g_eng.main + w.rva, jumps[i], w.orig, w.len};
     }
 }
 
@@ -136,10 +163,16 @@ static void installTaskWaits() {
         memcpy(&rel, at + 1, 4);
         bool bad = at[0] != 0xE8 || rel != kTaskWaitTickCallRel ||
                    at + 5 + rel != g_eng.main + kTaskManagerRva;
-        for (const auto& w : kTaskWaitWindows) bad |= memcmp(g_eng.main + w.rva, w.orig, 7) != 0;
+        at = g_eng.main + kTaskWaitStartCallRva;
+        memcpy(&rel, at + 1, 4);
+        bad |= at[0] != 0xE8 || rel != kTaskWaitStartCallRel ||
+               at + 5 + rel != g_eng.main + kTaskFiberSetupRva;
+        for (const auto& w : kTaskWaitWindows) {
+            bad |= memcmp(g_eng.main + w.rva, w.orig, w.len) != 0;
+        }
         if (bad) {
-            logf("task waits: the task manager's call or the skip check differs from main.dll "
-                 "sha1 %s, not patched", TASK_WAITS_MAIN_SHA1);
+            logf("task waits: the task manager's calls, its countdown or the skip check differ "
+                 "from main.dll sha1 %s, not patched", TASK_WAITS_MAIN_SHA1);
             return;
         }
     }
@@ -149,16 +182,17 @@ static void installTaskWaits() {
         return;
     }
     memcpy(pool + kTaskWaitCodeOffset, kTaskWaitCode, sizeof(kTaskWaitCode));
-    *(uint32_t*)(pool + kTaskWaitNOffset) = 1;  // N = 1 before any call reaches it
+    pool[kTaskWaitSkipOffset] = 0;  // every countdown steps before the first tick
     bool ok = true;
     for (const auto& f : kTaskWaitFixups) {
         ok &= putRel32(pool + f.next, g_eng.main + f.target, pool + f.field);
     }
     static uint8_t rels[kTwSites][4];
     static uint8_t tickRel[4];
-    static uint8_t jumps[kTwWindows][7];
+    static uint8_t startRel[4];
+    static uint8_t jumps[kTwWindows][11];
     static GroupWrite writes[kTwWrites];
-    taskWaitWrites(pool, writes, rels, tickRel, jumps, &ok);
+    taskWaitWrites(pool, writes, rels, tickRel, startRel, jumps, &ok);
     if (!ok) {
         freeNear(pool);
         logf("task waits: stub pool out of reach, not patched");
@@ -172,8 +206,8 @@ static void installTaskWaits() {
         // instruction: none may be
         for (int t = 0; t < g_susCount && safe; t++) {
             for (int i = 0; i < kTwWrites && safe; i++) {
-                DWORD64 start = (DWORD64)writes[i].dst - (i < kTwSites + 1 ? 1 : 0);
-                DWORD64 len = i < kTwSites + 1 ? 5 : 7;
+                DWORD64 start = (DWORD64)writes[i].dst - (i < kTwCalls ? 1 : 0);
+                DWORD64 len = i < kTwCalls ? 5 : writes[i].len;
                 if (g_susRip[t] > start && g_susRip[t] < start + len) safe = false;
             }
         }
@@ -198,21 +232,22 @@ static void installTaskWaits() {
         g_twPool = nullptr;
         freeNear(pool);
     }
-    // A partial rollback keeps its pool at N = 1: every call left retargeted
-    // reaches the wait with its shipped length, and the skip check's history
-    // stays zero.
+    // A partial rollback keeps its skip byte at 0: every call left retargeted
+    // only tags its task, every countdown steps every tick, and the skip
+    // check's accumulator holds only the live words.
     int loops = 0;
     for (const auto& s : kTaskWaitSites) loops += s.entry;
-    logf("task waits: %d/%d writes (%d pauses, %d loop waits, the skip latch), %s; follows the "
-         "timer key %s", g_twKept, kTwWrites, kTwSites - loops, loops,
+    logf("task waits: %d/%d writes (%d pauses, %d loop waits, the restart, the skip latch, the "
+         "countdown gate), %s; follows the timer key %s", g_twKept, kTwWrites, kTwSites - loops,
+         loops,
          g_twReady ? "ready" : installed ? "inactive after write failure" : "not patched",
          g_cfg.timerToggleName);
 }
 
 // Offline, for tools/verify_task_waits.py: map main.dll without running it,
 // use the real installer, dump the pool and every patched call, drive the
-// per-tick update through fps, context, key, switch and hook states, then
-// fail each write in turn.
+// per-tick update through fps, context, key, switch, hook, fixed and variable
+// rate, frame counter and pulse states, then fail each write in turn.
 extern "C" __declspec(dllexport) int OkamiTaskWaitSelfTest(const char* mainPath,
                                                            const char* outDir) {
     char path[MAX_PATH];
@@ -245,35 +280,49 @@ extern "C" __declspec(dllexport) int OkamiTaskWaitSelfTest(const char* mainPath,
         fails += fwrite(g_twPool, 1, kTaskWaitPoolSize, f) != kTaskWaitPoolSize;
         fclose(f);
     } else fails++;
-    // every call's 5 bytes, the task manager's call's 5, each window's 7
+    // every call's 5 bytes, the task manager's call's 5, the step's call's 5,
+    // each window's own length
     snprintf(path, sizeof(path), "%s\\patched.bin", outDir);
     if (FILE* f = fopen(path, "wb")) {
         for (const auto& s : kTaskWaitSites) fails += fwrite(g_eng.main + s.rva, 1, 5, f) != 5;
         fails += fwrite(g_eng.main + kTaskWaitTickCallRva, 1, 5, f) != 5;
-        for (const auto& w : kTaskWaitWindows) fails += fwrite(g_eng.main + w.rva, 1, 7, f) != 7;
+        fails += fwrite(g_eng.main + kTaskWaitStartCallRva, 1, 5, f) != 5;
+        for (const auto& w : kTaskWaitWindows) {
+            fails += fwrite(g_eng.main + w.rva, 1, w.len, f) != w.len;
+        }
         fclose(f);
     } else fails++;
     snprintf(path, sizeof(path), "%s\\modes.csv", outDir);
     if (FILE* f = fopen(path, "w")) {
-        fprintf(f, "fps,mode,fix,muted,shadow,hook,complete,n\n");
+        fprintf(f, "fps,mode,fix,muted,shadow,hook,complete,var,fc,pulse,dup,skip\n");
         for (int fps : {30, 60, 120}) for (int mode : {0, 1, 2, 3}) for (int fix : {0, 1})
         for (int muted : {0, 1}) for (int shadow : {0, 1}) for (int hook : {0, 1})
-        for (int complete : {0, 1}) {
+        for (int complete : {0, 1}) for (int var : {0, 1})
+        for (int k = 0; k < 8; k++) {
             g_fps60 = fps != 30;
             g_fpsImmsFast = fps == 120;
             *g_shadowMode = (uint8_t)mode;
             g_shadowOn = shadow != 0;
             g_cfg.fixTaskWaits = fix != 0;
+            g_cfg.variableDt = var != 0;
             g_timerFixMuted = muted;
             g_fcHooked = hook != 0;
             g_twReady = complete != 0;
-            frameClockOnTick();
-            fprintf(f, "%d,%d,%d,%d,%d,%d,%d,%u\n", fps, mode, fix, muted, shadow, hook,
-                    complete, *(uint32_t*)(g_twPool + kTaskWaitNOffset));
+            // fixed rate: the frame counter 0..7; variable: pulse and repeat
+            const uint32_t fc = 1000u + (uint32_t)k;
+            const int pulse = var ? (k & 1) : 1, dup = var ? (k >> 1) & 1 : 0;
+            g_frameClock.pulseCtx = (uint8_t)pulse;
+            g_twPool[kTaskWaitSkipOffset] = 0xA5;  // must be written every tick
+            updateTaskWaits(fc, dup != 0);
+            fprintf(f, "%d,%d,%d,%d,%d,%d,%d,%d,%u,%d,%d,%u\n", fps, mode, fix, muted, shadow,
+                    hook, complete, var, fc, pulse, dup, g_twPool[kTaskWaitSkipOffset]);
         }
         fclose(f);
     } else fails++;
-    // Every failed write, including a failed undo, leaves what remains at N = 1.
+    g_cfg.variableDt = false;
+    g_frameClock.pulseCtx = 1;
+    // Every failed write, including a failed undo, leaves what remains with the
+    // skip byte 0: no countdown held.
     g_cfg.fixTaskWaits = true;
     g_fcHooked = true;
     g_shadowOn = true;
@@ -283,18 +332,19 @@ extern "C" __declspec(dllexport) int OkamiTaskWaitSelfTest(const char* mainPath,
     g_fpsImmsFast = true;
     // a representative sample of the write positions (every one would take
     // kTwWrites squared writes): the ends, the middle, the last call, the task
-    // manager's call and each window
+    // manager's call, the step's call and each window
     const int picks[] = {0, 1, 2, kTwSites / 3, kTwSites / 2, kTwSites - 1, kTwSites,
-                         kTwSites + 1, kTwWrites - 1};
+                         kTwSites + 1, kTwCalls, kTwCalls + 1, kTwWrites - 1};
     static uint8_t rels[kTwSites][4];
     static uint8_t tickRel[4];
-    static uint8_t jumps[kTwWindows][7];
+    static uint8_t startRel[4];
+    static uint8_t jumps[kTwWindows][11];
     static GroupWrite want[kTwWrites];
     int cases = 0;
     g_faultLoop = true;  // no protection change a write, no thread snapshot an install
     for (int rest = 0; rest <= 1; rest++) for (int k : picks) {
         bool reach = true;   // put everything back as shipped before the next case
-        taskWaitWrites(g_twPool, want, rels, tickRel, jumps, &reach);
+        taskWaitWrites(g_twPool, want, rels, tickRel, startRel, jumps, &reach);
         for (int i = kTwWrites - 1; i >= 0; i--) {
             fails += !writeProtected(want[i].dst, want[i].orig, want[i].len);
         }
@@ -302,7 +352,7 @@ extern "C" __declspec(dllexport) int OkamiTaskWaitSelfTest(const char* mainPath,
         g_twPool = nullptr;
         g_twReady = false;
         g_twKept = 0;
-        g_twN = 1;
+        g_twOn = 0;
         g_writeCount = 0;
         g_writeFailAt = k;
         g_writeFailRest = rest != 0;
@@ -313,9 +363,9 @@ extern "C" __declspec(dllexport) int OkamiTaskWaitSelfTest(const char* mainPath,
         cases++;
         fails += g_twReady || g_twKept != (rest ? k : 0);
         if (g_twKept) {
-            fails += !g_twPool || *(uint32_t*)(g_twPool + kTaskWaitNOffset) != 1;
+            fails += !g_twPool || g_twPool[kTaskWaitSkipOffset] != 0;
             bool ok = true;
-            taskWaitWrites(g_twPool, want, rels, tickRel, jumps, &ok);
+            taskWaitWrites(g_twPool, want, rels, tickRel, startRel, jumps, &ok);
             fails += !ok;
         } else {
             fails += g_twPool != nullptr;

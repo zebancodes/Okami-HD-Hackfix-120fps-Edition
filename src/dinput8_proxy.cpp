@@ -71,7 +71,7 @@ static void updateIntegerSkips(uint32_t fc, bool dupFrame);  // data-only F1 gat
 static void updateMenuTransitions(uint32_t fc, bool dupFrame);  // M2 menu transitions: pool data and field watch, per tick
 static const char* menuTransitionState();
 static void updateWorldAnims(bool dupFrame);  // world animations: each group's per-tick pool data
-static void updateTaskWaits();  // task waits: the stub's N, per tick
+static void updateTaskWaits(uint32_t fc, bool dupFrame);  // task waits: the skip byte, per tick
 static const char* worldAnimState();
 static void updateDayClock(uint32_t fc, bool dupFrame);  // data-only day/night gate
 static void dayClockOnTick(LONGLONG now);  // its field watch, from the per-tick hook
@@ -7420,7 +7420,7 @@ extern "C" void frameClockOnTick() {
     constPoolsOnTick();
     updateMenuTransitions(fc, dupFrame);
     updateWorldAnims(dupFrame);
-    updateTaskWaits();
+    updateTaskWaits(fc, dupFrame);
     uint32_t* slots = (uint32_t*)g_fcPage;
     if (!slots) {
         return;

@@ -124,7 +124,7 @@ job fail trace_steps_break_rows tools/trace_steps.py --check --break rows
 job pass step_limits tools/step_limits.py --check
 job fail step_limits_break_limsq tools/step_limits.py --check --break limsq
 job pass task_waits tools/verify_task_waits.py
-for b in n cap loop hist; do
+for b in tag kill clear hist; do
     job fail task_waits_break_$b tools/verify_task_waits.py --break $b
 done
 for v in menu_transitions const_pools frame_clocks day_clock integer_skips shadow_mode \

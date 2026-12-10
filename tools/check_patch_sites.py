@@ -398,8 +398,10 @@ TASK_WINDOW = "task_waits.h window"
 def task_waits():
     """The task waits' calls (and tail jumps) of main+4567C0, whose rel32 is
     retargeted at the family's stub: the whole 5-byte instruction; flower_tick's
-    call of the task manager, retargeted the same way; and the skip check's two
-    7-byte reads, each replaced by a jmp (TASK_WINDOW, a detour)."""
+    call of the task manager and cTaskManager::step's call of the fiber setup,
+    retargeted the same way; and the skip check's two 7-byte reads and the
+    step's 11-byte countdown (main+4566C6), each replaced by a jmp (TASK_WINDOW,
+    a detour)."""
     path = os.path.join(SRC, "task_waits.h")
     if not os.path.exists(path):
         print("  missing task_waits.h (run tools/gen_task_waits.py)")
@@ -416,9 +418,19 @@ def task_waits():
     call = int(re.search(r"kTaskWaitTickCallRva\s*=\s*0x([0-9A-F]+)", text).group(1), 16)
     rel = int(re.search(r"kTaskWaitTickCallRel\s*=\s*(-?\d+)", text).group(1))
     out.append((call, b"\xE8" + struct.pack("<i", rel), "task_waits.h"))
+    call = int(re.search(r"kTaskWaitStartCallRva\s*=\s*0x([0-9A-F]+)", text).group(1), 16)
+    rel = int(re.search(r"kTaskWaitStartCallRel\s*=\s*(-?\d+)", text).group(1))
+    out.append((call, b"\xE8" + struct.pack("<i", rel), "task_waits.h"))
     body = re.search(r"kTaskWaitWindows\[\]\s*=\s*\{(.*?)\n\};", text, re.S).group(1)
-    for rva, orig in re.findall(r"\{0x([0-9A-F]+), \{([0-9A-Fx, ]+)\}, 0x[0-9A-F]+\}", body):
-        out.append((int(rva, 16), bytes(int(x, 16) for x in orig.split(",")), TASK_WINDOW))
+    windows = re.findall(r"\{0x([0-9A-F]+), (\d+), \{([0-9A-Fx, ]+)\}, 0x[0-9A-F]+\}", body)
+    for rva, n, orig in windows:
+        raw = bytes(int(x, 16) for x in orig.split(","))
+        if len(raw) != int(n):
+            raise ValueError("task_waits.h: window main+%s length %s, %d bytes" % (rva, n,
+                                                                                 len(raw)))
+        out.append((int(rva, 16), raw, TASK_WINDOW))
+    if 0x4566C6 not in {int(r, 16) for r, _n, _o in windows}:
+        raise ValueError("task_waits.h: the step's countdown window main+4566C6 is missing")
     return out
 
 
@@ -555,8 +567,9 @@ def all_sites(img):
         sites[rva] = (label, len(raw), raw)
     DETOUR.add("world_anims.h")
     waits = task_waits()
-    print("  %-22s %4d entries (calls of the task wait, their rel32 retargeted)"
-          % ("task_waits.h", len(waits)))
+    print("  %-22s %4d entries (calls of the task wait and of the task manager and fiber "
+          "setup, their rel32 retargeted; %d windows)"
+          % ("task_waits.h", len(waits), sum(1 for w in waits if w[2] == TASK_WINDOW)))
     for rva, raw, label in waits:
         if rva in sites:
             raise ValueError("task wait call duplicates another family at main+%X" % rva)
