@@ -30,9 +30,11 @@ write cannot be put back either, it stops, so a prefix of the group stays.
        the cave as the DLL left it: the approach function called through the
        stuck entry, every stuck table read in both mode-byte states, and every
        stuck bypass must give the original's result bit for bit.
-   The frame clocks: the hook stays, and every counter equals the frame
-   counter on every tick, at 30/60/120 fps, in both stock contexts, fix on and
-   muted -- so every stuck read reads what the original does.
+   The frame clocks (the hook, the reads, the gates, frame_gates.h's tests):
+   the hook stays, and every counter and 30 Hz-tick slot equals the frame
+   counter (skip30 0) on every tick, at 30/60/120 fps and under VariableDt, in
+   both stock contexts, fix on and muted -- so every stuck read and gate reads
+   what the original does.
 
     .venv/Scripts/python tools/verify_install_failure.py [--dll .build/bin/dinput8.dll]
 Exits non-zero on any mismatch.
@@ -113,7 +115,8 @@ def main():
         print(report)
         return 1
     v = {p[0]: int(p[1], 16) for p in (ln.split() for ln in report.splitlines())
-         if len(p) == 2 and p[0] in ("main", "cave", "count", "one", "zero", "slots", "fcstub")}
+         if len(p) == 2 and p[0] in ("main", "cave", "count", "one", "zero", "slots", "fcstub",
+                                     "gstubs")}
     base, cave = v["main"], v["cave"]
 
     # ---------------------------------------------------------------- turn
@@ -295,7 +298,8 @@ def main():
 
     # ---------------------------------------------------------------- frame clocks
     tl = len(fch["tick_orig"])
-    clock_orig = [fch["tick_orig"]] + [r["orig"] for r in fch["reads"]]
+    clock_orig = ([fch["tick_orig"]] + [r["orig"] for r in fch["reads"]] +
+                  [g["orig"] for g in fch["gates"]] + [g["orig"] for g in fch["fgates"]])
     clock_lens = [len(x) for x in clock_orig]
     ncw = len(clock_orig)
     stub, slots = v["fcstub"], v["slots"]
@@ -304,6 +308,19 @@ def main():
         b = bytearray(r["orig"])
         b[r["disp_off"]:r["disp_off"] + 4] = rel32(base + r["rva"] + r["len"],
                                                    slots + 4 * r["slot"])
+        clock_want.append(bytes(b))
+    for i, g in enumerate(fch["gates"]):
+        a = base + g["rva"]
+        if g["kind"] == vfc.GATE_TEST:
+            b = bytearray(g["orig"])
+            b[g["disp_off"]:g["disp_off"] + 4] = rel32(a + g["len"], slots + 4 * vfc.G30_CLOCK)
+            clock_want.append(bytes(b))
+        else:
+            clock_want.append(b"\xE9" + rel32(a + 5, v["gstubs"] + vfc.GATE_STUB * i) +
+                              b"\x90" * 3)
+    for g in fch["fgates"]:
+        b = bytearray(g["orig"])
+        b[2:6] = rel32(base + g["rva"] + 7, slots + 4 * vfc.G30_GATES)
         clock_want.append(bytes(b))
     crow = list(csv.DictReader(open(os.path.join(work, "clocks.csv"))))
     csites = split_sites(open(os.path.join(work, "clocks_sites.bin"), "rb").read(), clock_lens)
@@ -329,21 +346,25 @@ def main():
                 why.append("%s writes, want %d" % (row["writes"], k + 2))
             want = clock_want[:k] + clock_orig[k:]
             mine = [t for t in ticks if t["k"] == str(k)]
+            # every counter and 30 Hz-tick slot the counter itself, skip30 0
             off = [t for t in mine
                    if any(int(t["slot%d" % j]) != int(t["counter"])
-                          for j in range(2 + len(fch["holds"])))]
-            modes = {(t["fps"], t["mode"], t["muted"]) for t in mine}
+                          for j in list(range(2 + len(fch["holds"]))) +
+                          [vfc.G30_GATES, vfc.G30_CLOCK, vfc.VFC30]) or
+                   t["slot%d" % vfc.SKIP30] != "0"]
+            modes = {(t["vdt"], t["fps"], t["mode"], t["muted"]) for t in mine}
             if not mine or off:
                 why.append("%d of %d ticks have a counter that is not the frame counter%s"
                            % (len(off), len(mine),
                               " (first: tick %s, %s fps)" % (off[0]["tick"], off[0]["fps"])
                               if off else ""))
             else:
-                print("  stranded after write %d (the hook and %d reads stay): %d ticks in %d"
-                      " fps/context/A-B states, every counter the frame counter"
+                print("  stranded after write %d (the hook and %d reads or gates stay): %d ticks"
+                      " in %d fps/context/A-B/VariableDt states, every counter the frame counter"
                       % (k, k - 1, len(mine), len(modes)))
-        if row["reads"] != "0" or row["gates"] != "0":
-            why.append("reads=%s gates=%s marked patched" % (row["reads"], row["gates"]))
+        if row["reads"] != "0" or row["gates"] != "0" or row["fgates"] != "0":
+            why.append("reads=%s gates=%s fgates=%s marked patched"
+                       % (row["reads"], row["gates"], row["fgates"]))
         diff = [i for i, (got, exp) in enumerate(zip(rec, want)) if got != exp]
         if diff:
             why.append("%d site(s) wrong, first #%d" % (len(diff), diff[0]))

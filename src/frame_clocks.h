@@ -12,7 +12,13 @@
 //   slot 1  U       the counter in 60 Hz-configuration ticks
 //   slot 2+ H(P,e)  S with residue e (mod P) held back by one on the ticks of
 //                   a stock tick after its first (kFrameClockHolds)
-// kFrameClockGates: a mask test whose immediate is widened, as frame_gates.h.
+// kFrameClockGates: a mask gate on the counter. Kind 0, a `test byte
+// [counter], mask`, has its displacement retargeted at G30 (slot 10), as
+// frame_gates.h's do (slot 9): the 30 Hz-tick count on a 30 Hz tick and
+// all ones between. Kinds 1 (`mov eax, [counter]`, whose value lives on)
+// and 2 (`add eax, [counter]` on a per-object stagger) are detoured with
+// their `test al, mask`, the 8 bytes from rva, to stubs that branch the
+// same way.
 // kFrameClockTick: flower_tick's increment of the counter, where the hook goes.
 // kFrameClockStamps: the globals U's elapsed family stores U in and subtracts
 // from it -- every access to them is a member of the family -- which the
@@ -85,24 +91,27 @@ static const FrameClockRead kFrameClockReads[] = {
     {0x5EB604, 6, 2, 5, {0x39, 0x05, 0x16, 0xF6, 0x57, 0x00, 0x00, 0x00}},  // in 5EB440: second read of the modulo gate at 5EB5F8
 };
 
+enum : uint8_t { kFcGateTest = 0, kFcGateLoad = 1, kFcGateStagger = 2 };
+
 struct FrameClockGate {
-    uint32_t rva;     // the test instruction
-    uint8_t len;
-    uint8_t immOff;   // where its mask byte sits
+    uint32_t rva;     // the read of the counter
+    uint8_t len;      // the bytes patched: the test, or the read and its test
+    uint8_t dispOff;  // the read's displacement
     uint8_t mask;     // the stock mask
+    uint8_t kind;     // kFcGateTest, kFcGateLoad or kFcGateStagger
     uint8_t orig[8];
 };
 
 static const FrameClockGate kFrameClockGates[] = {
-    {0x22E335, 7, 6, 0x01, {0xF6, 0x05, 0xE4, 0xC8, 0x93, 0x00, 0x01, 0x00}},  // in 22E320: every 2 frames (read at 22E335)
-    {0x2E3158, 2, 1, 0x07, {0xA8, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},  // in 2E2FA0: every 8 frames (read at 2E3152)
-    {0x2E3193, 2, 1, 0x0F, {0xA8, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},  // in 2E2FA0: every 16 frames (read at 2E318D)
-    {0x3A3CBA, 7, 6, 0x01, {0xF6, 0x05, 0x5F, 0x6F, 0x7C, 0x00, 0x01, 0x00}},  // in 3A3CA0: every 2 frames (read at 3A3CBA)
-    {0x3B35D3, 2, 1, 0x07, {0xA8, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},  // in 3B2D55: every 8 frames (read at 3B35CD)
-    {0x3B392C, 2, 1, 0x07, {0xA8, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},  // in 3B2D55: every 8 frames (read at 3B3926)
-    {0x55763D, 7, 6, 0x3F, {0xF6, 0x05, 0xDC, 0x35, 0x61, 0x00, 0x3F, 0x00}},  // in 5572C0: every 64 frames (read at 55763D)
-    {0x557646, 7, 6, 0x1F, {0xF6, 0x05, 0xD3, 0x35, 0x61, 0x00, 0x1F, 0x00}},  // in 5572C0: every 32 frames (read at 557646)
-    {0x5F68AB, 7, 6, 0x01, {0xF6, 0x05, 0x6E, 0x43, 0x57, 0x00, 0x01, 0x00}},  // in 5F66DA: every 2 frames (read at 5F68AB)
+    {0x22E335, 7, 2, 0x01, 0, {0xF6, 0x05, 0xE4, 0xC8, 0x93, 0x00, 0x01, 0x00}},  // in 22E320: every 2 frames (test)
+    {0x2E3152, 8, 2, 0x07, 2, {0x03, 0x05, 0xC8, 0x7A, 0x88, 0x00, 0xA8, 0x07}},  // in 2E2FA0: every 8 frames (stagger)
+    {0x2E318D, 8, 2, 0x0F, 2, {0x03, 0x05, 0x8D, 0x7A, 0x88, 0x00, 0xA8, 0x0F}},  // in 2E2FA0: every 16 frames (stagger)
+    {0x3A3CBA, 7, 2, 0x01, 0, {0xF6, 0x05, 0x5F, 0x6F, 0x7C, 0x00, 0x01, 0x00}},  // in 3A3CA0: every 2 frames (test)
+    {0x3B35CD, 8, 2, 0x07, 1, {0x8B, 0x05, 0x4D, 0x76, 0x7B, 0x00, 0xA8, 0x07}},  // in 3B2D55: every 8 frames (load)
+    {0x3B3926, 8, 2, 0x07, 1, {0x8B, 0x05, 0xF4, 0x72, 0x7B, 0x00, 0xA8, 0x07}},  // in 3B2D55: every 8 frames (load)
+    {0x55763D, 7, 2, 0x3F, 0, {0xF6, 0x05, 0xDC, 0x35, 0x61, 0x00, 0x3F, 0x00}},  // in 5572C0: every 64 frames (test)
+    {0x557646, 7, 2, 0x1F, 0, {0xF6, 0x05, 0xD3, 0x35, 0x61, 0x00, 0x1F, 0x00}},  // in 5572C0: every 32 frames (test)
+    {0x5F68AB, 7, 2, 0x01, 0, {0xF6, 0x05, 0x6E, 0x43, 0x57, 0x00, 0x01, 0x00}},  // in 5F66DA: every 2 frames (test)
 };
 
 static const uint32_t kFrameClockStamps[] = {

@@ -32,7 +32,10 @@ stamp. The rules, in order:
   mode parity         the layout flipbook's `(counter & 1) == phase` in mode
                       1 -- family F6, left alone here
   mask gate (widen)   `test <counter or counter+phase>, 2^k-1` then a branch:
-                      the immediate is widened, as frame_gates.h does
+                      the read goes to G30, a 30 Hz-tick counter that holds an
+                      all-ones value on the ticks that are not a 30 Hz tick, as
+                      frame_gates.h's reads do. A read into a register is
+                      detoured with its test instead (the register lives on)
   fps throttle        `counter % (fps / 2)`: the port's own real-time gate
   debug divider       `counter % knob` with a knob nothing writes
   modulo gate (H)     `counter % P == e` by magic multiply: the read goes to a
@@ -985,12 +988,29 @@ def main():
             assert ins.size <= 8
             reads.append((a, ins.size, d, slot, img[a:a + ins.size], r))
         elif r["cls"] == "widen":
+            # kind 0: `test byte [counter], mask`, its displacement retargeted at
+            # G30; 1: `mov eax, [counter]; test al, mask`, the value living on
+            # (an fps throttle reads it), so the pair is detoured; 2: `add eax,
+            # [counter]; test al, mask` on a per-object stagger, detoured
+            # because G30's all-ones would wrap the sum. Kinds 1 and 2 are the
+            # read and its test, adjacent, eight bytes, resuming at the branch.
             t = r.get("gate") or dis(a)
-            assert t.operands[-1].type == X.X86_OP_IMM and t.size <= 8
-            imm_off = t.size - 1
-            assert img[t.address + imm_off] == t.operands[-1].imm
-            gates.append((t.address, t.size, imm_off, t.operands[-1].imm,
-                          img[t.address:t.address + t.size], r, a))
+            ins = dis(a)
+            assert t.operands[-1].type == X.X86_OP_IMM
+            mask = t.operands[-1].imm
+            assert ins.disp_offset and ins.size <= 8
+            if t.address == a:
+                assert ins.mnemonic == "test" and ins.size == 7 and ins.disp_offset == 2
+                kind, n = 0, ins.size
+            else:
+                assert ins.mnemonic in ("mov", "add") and \
+                    ins.reg_name(ins.operands[0].reg) == "eax", ins
+                assert t.address == a + ins.size and t.mnemonic == "test" and \
+                    t.reg_name(t.operands[0].reg) == "al" and ins.size + t.size == 8, t
+                j = flags_consumer(dis, t.address)
+                assert j is not None and j.address == a + 8, "%X: branch not next" % a
+                kind, n = (1 if ins.mnemonic == "mov" else 2), 8
+            gates.append((a, n, ins.disp_offset, mask, kind, img[a:a + n], r, a))
     fn_name = {}
     for r in rows.values():
         fn_name[r["rva"]] = "%06X" % (r["fn"] or 0)
@@ -1011,7 +1031,13 @@ def main():
                 "//   slot 1  U       the counter in 60 Hz-configuration ticks\n"
                 "//   slot 2+ H(P,e)  S with residue e (mod P) held back by one on the ticks of\n"
                 "//                   a stock tick after its first (kFrameClockHolds)\n"
-                "// kFrameClockGates: a mask test whose immediate is widened, as frame_gates.h.\n"
+                "// kFrameClockGates: a mask gate on the counter. Kind 0, a `test byte\n"
+                "// [counter], mask`, has its displacement retargeted at G30 (slot 10), as\n"
+                "// frame_gates.h's do (slot 9): the 30 Hz-tick count on a 30 Hz tick and\n"
+                "// all ones between. Kinds 1 (`mov eax, [counter]`, whose value lives on)\n"
+                "// and 2 (`add eax, [counter]` on a per-object stagger) are detoured with\n"
+                "// their `test al, mask`, the 8 bytes from rva, to stubs that branch the\n"
+                "// same way.\n"
                 "// kFrameClockTick: flower_tick's increment of the counter, where the hook goes.\n"
                 "// kFrameClockStamps: the globals U's elapsed family stores U in and subtracts\n"
                 "// from it -- every access to them is a member of the family -- which the\n"
@@ -1038,13 +1064,18 @@ def main():
             f.write("    {0x%06X, %d, %d, %d, {%s}},  // in %s: %s\n" % (
                 a, n, d, slot, hexb(raw), fn_name[a], what[:70]))
         f.write("};\n\n")
-        f.write("struct FrameClockGate {\n    uint32_t rva;     // the test instruction\n"
-                "    uint8_t len;\n    uint8_t immOff;   // where its mask byte sits\n"
-                "    uint8_t mask;     // the stock mask\n    uint8_t orig[8];\n};\n\n")
+        f.write("enum : uint8_t { kFcGateTest = 0, kFcGateLoad = 1, kFcGateStagger = 2 };\n\n")
+        f.write("struct FrameClockGate {\n    uint32_t rva;     // the read of the counter\n"
+                "    uint8_t len;      // the bytes patched: the test, or the read and its test\n"
+                "    uint8_t dispOff;  // the read's displacement\n"
+                "    uint8_t mask;     // the stock mask\n"
+                "    uint8_t kind;     // kFcGateTest, kFcGateLoad or kFcGateStagger\n"
+                "    uint8_t orig[8];\n};\n\n")
         f.write("static const FrameClockGate kFrameClockGates[] = {\n")
-        for t, n, io, mask, raw, r, ref in gates:
-            f.write("    {0x%06X, %d, %d, 0x%02X, {%s}},  // in %s: every %d frames (read at %X)\n"
-                    % (t, n, io, mask, hexb(raw), fn_name[ref], mask + 1, ref))
+        kinds = ("test", "load", "stagger")
+        for t, n, d, mask, kind, raw, r, ref in gates:
+            f.write("    {0x%06X, %d, %d, 0x%02X, %d, {%s}},  // in %s: every %d frames (%s)\n"
+                    % (t, n, d, mask, kind, hexb(raw), fn_name[ref], mask + 1, kinds[kind]))
         f.write("};\n\n")
         u_stamps = sorted({g for r in rows.values() if r["cls"] == "retarget U"
                            for g in r.get("family", [])})

@@ -53,6 +53,7 @@ SRC = os.path.normpath(os.path.join(HERE, "..", "src"))
 
 # families whose patch rewrites code (so a branch must not land inside them),
 # against families that only rewrite a displacement or one immediate byte
+# (frame_gates.h: the test's displacement, at rva + 2, retargeted at G30)
 DETOUR = {"action_timers.h", "memory_timers.h", "lea_timers.h",
           "launch_velocities.h"}
 INPLACE = {"phase_steps.h", "decay_factors.h", "frame_gates.h", "frame_phases.h"}
@@ -254,11 +255,14 @@ def shadow_mode():
             + [(w["rva"], w["orig"], SHADOW_WINDOW) for w in hdr["windows"]])
 
 
-# src/frame_clocks.h: the reads change only their displacement; the gates only
-# their mask byte (the last byte, as frame_gates.h); the hook on flower_tick's
-# increment is a detour, so nothing may branch into it.
+# src/frame_clocks.h: the reads change only their displacement, and so do the
+# `test byte [counter], mask` gates (retargeted at G30, as frame_gates.h); the
+# hook on flower_tick's increment and the gates read into eax (the read and
+# its `test al`, 8 bytes, jumped to a stub) are detours, so nothing may branch
+# into them.
 CLOCKS_H = "frame_clocks.h"
 CLOCKS_GATE = "frame_clocks.h gate"
+CLOCKS_GATE_DETOUR = "frame_clocks.h gate detour"
 CLOCKS_TICK = "frame_clocks.h tick"
 
 
@@ -270,7 +274,8 @@ def frame_clocks():
     import verify_frame_clocks
     hdr = verify_frame_clocks.parse_header()
     return ([(r["rva"], r["orig"], CLOCKS_H) for r in hdr["reads"]]
-            + [(g["rva"], g["orig"], CLOCKS_GATE) for g in hdr["gates"]]
+            + [(g["rva"], g["orig"], CLOCKS_GATE if g["kind"] == 0 else CLOCKS_GATE_DETOUR)
+               for g in hdr["gates"]]
             + [(hdr["tick"], hdr["tick_orig"], CLOCKS_TICK)])
 
 
@@ -503,12 +508,14 @@ def all_sites(img):
         sites[rva] = (label, len(raw), raw)
     DETOUR.add(SHADOW_WINDOW)
     clocks = frame_clocks()
-    print("  %-22s %4d entries (%d reads, %d gates, the tick hook)"
+    print("  %-22s %4d entries (%d reads, %d gates of which %d detoured, the tick hook)"
           % (CLOCKS_H, len(clocks), sum(1 for c in clocks if c[2] == CLOCKS_H),
-             sum(1 for c in clocks if c[2] == CLOCKS_GATE)))
+             sum(1 for c in clocks if c[2] in (CLOCKS_GATE, CLOCKS_GATE_DETOUR)),
+             sum(1 for c in clocks if c[2] == CLOCKS_GATE_DETOUR)))
     for rva, raw, label in clocks:
         sites[rva] = (label, len(raw), raw)
     DETOUR.add(CLOCKS_TICK)
+    DETOUR.add(CLOCKS_GATE_DETOUR)
     turns = turn_callers()
     print("  %-22s %4d entries (table reads and bypassed calls)" % (TURN_H, len(turns)))
     for rva, raw, label in turns:
@@ -633,7 +640,7 @@ def main():
         elif fn in ("input windows", SHADOW_H):
             spans.append((rva, rva + L, fn))               # nops; a whole instruction
         elif fn in ("frame_gates.h", CLOCKS_GATE):
-            spans.append((rva + L - 1, rva + L, fn))       # the mask byte
+            spans.append((rva + 2, rva + 6, fn))           # the test's displacement
         else:
             spans.append((rva + L - 4, rva + L, fn))       # the displacement
     spans.sort()
