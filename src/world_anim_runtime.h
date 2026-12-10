@@ -13,12 +13,11 @@
 // menu: list scrolls, steer: the turn steps, flag: the 60 fps flag's lengths,
 // skip: the skip prompt's window):
 //   [g*8]     the stock-tick mask, 0/1/3, as F1: the gated functions and the
-//             counters run only on ticks with (frameCounter & mask) == 0, and
-//             a root takes one square root per set bit;
+//             counters run only on ticks with (frameCounter & mask) == 0;
 //   [g*8+1]   the mask shifted left once (count2: a step the port already
 //             runs on ticks of one parity);
-//   [g*8+2]   the stock context's mode byte, 2 or 1 (smode), 0 at N = 1;
-//   [g*8+4]   s = 1/N, the share of a stock tick one tick is worth;
+//   [g*8+2]   the stock context's mode byte, 2 or 1 (smode), 0 at the stock rate;
+//   [g*8+4]   s, the share of a stock tick one tick is worth (1/N at a fixed rate);
 //   [kWorldIntNOffset + 4g]   N as a dword (imuln);
 //   [kWorldLiveModeOffset]   pointer to the live shadow mode for quake retention;
 //   the literal slots   K*s for a step, K*s^2 for the wind push, 1 - (1 - K)^s
@@ -57,6 +56,7 @@ static uint8_t* g_waPool = nullptr;
 static bool g_waReady = false;
 static int g_waKept = 0;
 static volatile LONG g_waN[kWorldGroups] = {};      // ticks per stock tick the pool holds now
+static float g_waS[kWorldGroups] = {};             // last scale applied by the variable-rate path
 static volatile LONG g_waSmode[kWorldGroups] = {};  // the stock mode the pool holds (smode)
 static volatile LONG g_waChanges[kWorldGroups] = {};  // every change of a group's N
 static constexpr int kWaGroupObjects = 7, kWaGroupMode = 8, kWaGroupRepeat = 9, kWaGroupActor = 10;
@@ -83,6 +83,15 @@ static float waBlendLiteral(float k, unsigned n) {
     for (unsigned m = n; m > 1; m >>= 1) v = sqrtf(v);
     return 1.0f - v;
 }
+
+static float waBlendLiteralScale(float k, float s) {
+    if (s >= 0.999999f || !(k > 0.0f && k < 1.0f)) return k;
+    float v = 1.0f - k;
+    if (s == 0.5f) return 1.0f - sqrtf(v);
+    if (s == 0.25f) return 1.0f - sqrtf(sqrtf(v));
+    return 1.0f - powf(v, s);
+}
+
 static bool waCounted(uint8_t kind) {
     return kind == WA_GATEFN || kind == WA_COUNT || kind == WA_GATE0 || kind == WA_COUNTLAST ||
            kind == WA_COUNT2 || kind == WA_NOTYET || kind == WA_NOTYETNEG || kind == WA_NOTYETB ||
@@ -136,6 +145,31 @@ static void worldAnimsApply(int g, unsigned n, unsigned smode = 0) {
     InterlockedIncrement(&g_waChanges[g]);
 }
 
+static void worldAnimsApplyVariable(int g, float s, unsigned smode) {
+    smode = s < 0.999999f ? smode : 0;
+    if (s == g_waS[g] && smode == (unsigned)g_waSmode[g]) return;
+
+    volatile uint8_t* p = g_waPool;
+    // The cadence and timer masks stay zero for variable-rate ticks for now.
+    p[kWorldGroupStride * g] = 0;
+    p[kWorldGroupStride * g + 1] = 0;
+    p[kWorldGroupStride * g + 2] = (uint8_t)smode;
+    p[kWorldGroupStride * g + 3] = 0;
+    *(volatile uint32_t*)(p + kWorldIntNOffset + 4 * g) = 1;
+    *(volatile float*)(p + kWorldGroupStride * g + 4) = s;
+    for (const auto& l : kWorldLiterals) {
+        if (l.group != g) continue;
+        float k = *(const float*)(g_eng.main + l.constRva);
+        float v = l.kind == WA_LIN ? k * s : l.kind == WA_BLEND ?
+                  waBlendLiteralScale(k, s) : k * s * s;
+        *(volatile float*)(p + l.slot) = v;
+    }
+    g_waS[g] = s;
+    LONG priorN = InterlockedExchange(&g_waN[g], 1);
+    LONG priorSmode = InterlockedExchange(&g_waSmode[g], (LONG)smode);
+    if (priorN != 1 || priorSmode != (LONG)smode) InterlockedIncrement(&g_waChanges[g]);
+}
+
 // N for this tick and group: fps over the stock context's rate while it is on.
 // The mode group's is fps / 60 while the real mode byte reads 1, as the patch
 // keeps it: its sites are the port's "step x mode", right at 60.
@@ -158,6 +192,19 @@ static unsigned worldAnimsN(int g) {
     return fps / (mode == 1 ? 60u : 30u);
 }
 
+static float worldAnimsScale(int g) {
+    if (!g_waReady || !g_fcHooked || !g_cfg.fixWorldAnims || !worldGroupEnabled(g) ||
+        g_cfg.passthrough || !g_fps60 || g_phaseFixMuted) {
+        return 1.0f;
+    }
+    if (g == kWaGroupMode || g == kWaGroupFlag) {
+        return g_eng.modeByte && *(volatile uint8_t*)g_eng.modeByte == 1 ? g_frameClock.s60 : 1.0f;
+    }
+    if (!g_shadowOn || !g_shadowMode) return 1.0f;
+    uint8_t mode = *g_shadowMode;
+    return mode == 2 ? g_frameClock.s30 : mode == 1 ? g_frameClock.s60 : 1.0f;
+}
+
 static const char* worldAnimState() {
     if (!g_cfg.fixWorldAnims) return "off(ini)";
     if (!g_waReady || !g_fcHooked) return "NOT INSTALLED";
@@ -177,6 +224,12 @@ static void updateWorldAnims() {
     if (!g_waPool) return;
     *(volatile uintptr_t*)(g_waPool + kWorldLiveModeOffset) = (uintptr_t)worldAnimsLiveMode();
     for (int g = 0; g < kWorldGroups; g++) {
+        if (g_cfg.variableDt) {
+            unsigned smode = (g == kWaGroupRepeat || g == kWaGroupObjects) &&
+                             g_shadowMode ? *g_shadowMode : 0;
+            worldAnimsApplyVariable(g, worldAnimsScale(g), smode);
+            continue;
+        }
         unsigned n = worldAnimsN(g);
         // notyett's gate: the timer families' mask (0 while they are off or
         // muted) while this group is on, so a countdown's zero test waits on
@@ -404,7 +457,10 @@ static void installWorldAnims() {
     }
     // N = 1 before any jump exists: every stub is the original code
     g_waPool = pool;
-    for (int g = 0; g < kWorldGroups; g++) worldAnimsApply(g, 1);
+    for (int g = 0; g < kWorldGroups; g++) {
+        worldAnimsApply(g, 1);
+        g_waS[g] = 1.0f;
+    }
     g_waPool = nullptr;
     uint8_t jumps[kWaWindows][32];
     uint8_t disps[kWaLiterals][4];

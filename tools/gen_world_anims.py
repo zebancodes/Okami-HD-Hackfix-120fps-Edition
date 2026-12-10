@@ -149,12 +149,12 @@ Twelve groups, each read from the code and each behind its own ini key:
 Kinds (each proven against the binary before it is emitted):
 
   lin    `op xmm, [rip+K]`, 8 bytes: the displacement points at a pool slot
-         holding K*s, s = 1/N the share of a stock tick one tick is worth.
+         holding K*s, where s is the share of a stock tick (1/N at fixed rates).
   sq     the same with K*s^2: a push added to a per-tick displacement.
   blend  the same with 1 - (1 - K)^s, 0 < K < 1: the factor of a per-tick
          approach, x += (target - x) x K, toward a target the step does not
-         move. The runtime takes the root as `root` does, one square root per
-         halving (N = 2, 4), so it and the verifier agree bit for bit.
+         move. For fixed N = 2, 4, the runtime rounds each square root as
+         `root` does, so it and the verifier agree bit for bit.
   src    `op xmmD, src` whose source is this tick's step: a detour runs
          `movaps/movss xmmT, src; mulss xmmT, [s]; op xmmD, xmmT`, xmmT a
          volatile register proven dead after the site on every path.
@@ -167,25 +167,25 @@ Kinds (each proven against the binary before it is emitted):
   dstn   an instruction whose result is this tick's step, made inside a loop
          task_waits.h runs once a stock tick (extra: the address of that
          loop's wait call), and only stored: the detour divides the result by
-         s right after (x N; s is a power of two, so it is exact), so each
+         s right after (x N at fixed rates, exact for a power of two), so each
          pass uses a stock tick's step. The wait must be one task_waits.h
          takes over as a loop, the site and the wait must lie on one cycle,
          and the register must be dead after the store.
   pre    `addss xmmD, x` where xmmD holds this tick's step (the manifest
          says why): the detour scales xmmD first. addss is commutative.
   root   an instruction leaving a per-tick factor f in xmmD (movaps, movss or
-         addss): the detour then takes f^(1/N) by one sqrtss per halving
-         (N = 2, 4), and only for f > 0 (anything else is left as the game
-         computed it). The flags must be dead after the site.
+         addss): the detour calls the shared helper to compute f^s for f > 0.
+         The helper uses the original sqrtss steps for fixed N = 2, 4.
+         The flags must be dead after the site.
   blendr the same for the factor k of a per-tick approach, x += (target - x)
-         x k, computed at run time: at N > 1 and 0 < k < 1 the detour makes it
-         1 - (1 - k)^(1/N) (blend's value, by root's chain on 1 - k in a
+         x k, computed at run time: at s != 1 and 0 < k < 1 the detour makes it
+         1 - (1 - k)^s (blend's value, by calling the helper on 1 - k in a
          volatile register proven dead after the site). Flags dead after.
   srcblend  `mulss xmmD, src` whose source holds the factor k of a per-tick
          approach, x += (target - x) x k, in a register (or m32) that other
          code reads too: the detour copies k to a volatile register proven dead
-         after the site, makes it blend's value there (at N > 1 and 0 < k < 1:
-         -k + 1, the root chain, -r + 1, the same float steps as 1 - k and
+         after the site, makes it blend's value there (at s != 1 and 0 < k < 1:
+         -k + 1, the power helper, -r + 1, the same float steps as 1 - k and
          1 - r) and multiplies by the copy. The source keeps k; flags dead after.
   immstore  `mov m32, imm32` whose immediate bits are a finite float K: a
          detour loads K from its own embedded bytes, multiplies it by s in a
@@ -256,8 +256,8 @@ Kinds (each proven against the binary before it is emitted):
          flags are dead after the store.
   callscale, callblend   a call's rel32 retargeted at its own stub (no
          window): the stub counts the pass, multiplies the limit register by s
-         (callblend: then, at N > 1 and 0 < k < 1, k = 1 - (1 - k)^(1/N) by
-         the root chain on xmm4 and xmm5, volatile and no argument of 2DA570,
+         (callblend: then, at s != 1 and 0 < k < 1, k = 1 - (1 - k)^s using
+         xmm4 and xmm5, volatile and no argument of 2DA570,
          merged into k's low lane) and
          jumps to the call's target, so the return address is the caller's.
          Flags are dead at a call.
@@ -378,7 +378,7 @@ shifted left once (count2) at [8g+1], the stock context's mode (smode) at
 1.0 at [0x84]; each group's N as a dword at [0xC0 + 4g] (imuln); counters
 {ticks, counted, last tick, passes} for the counted sites from [0x100] (2048);
 literal slots from [0x8100] (512), one per constant, kind and group; probes from
-[0x8900] (4096); code from 0xC900. At N = 1
+[0x8900] (4096); the shared power helper from 0xC900, then the stubs. At s = 1
 (30 fps, F9, the phase key muted, a group off) every stub is the original
 code.
 
@@ -12022,6 +12022,135 @@ def rex_for(reg_idx, rm_idx=0):
     return bytes([rex]) if rex != 0x40 else b""
 
 
+def emit_jcc32(pool, condition):
+    pool.emit(bytes([0x0F, 0x80 | condition]) + b"\0" * 4)
+    return len(pool.code)
+
+
+def patch_rel32(pool, offsets, target):
+    for at in offsets:
+        struct.pack_into("<i", pool.code, at - 4, target - (pool.code_off + at))
+
+
+def emit_scale_is_one(pool, group):
+    # cmp dword [s], 0x3F800000; je done
+    pool.pool_rel32(b"\x81\x3D", group_scale(group), trailing=struct.pack("<f", 1.0))
+    return emit_jcc32(pool, 4)
+
+
+def emit_pow_helper(pool):
+    """xmm0.low = xmm0.low ** float_bits(eax). Clobbers rax and flags."""
+    entry = pool.here()
+    refs = collections.defaultdict(list)
+
+    def constant(op, name):
+        pool.pool_rel32(op, 0)
+        refs[name].append(len(pool.code))
+
+    pool.pool_rel32(b"\x0F\x2F\x05", ZERO_OFFSET)          # comiss xmm0, [0.0]
+    unchanged = [emit_jcc32(pool, 6)]                       # jbe (also unordered)
+    pool.emit(b"\x3D" + struct.pack("<f", 1.0))             # cmp eax, float_bits(1.0)
+    unchanged.append(emit_jcc32(pool, 4))                   # je
+    pool.emit(b"\x3D" + struct.pack("<f", 0.5))
+    quarter = emit_jcc32(pool, 5)                           # jne
+    sqrt = b"\xF3\x0F\x51\xC0"                             # sqrtss xmm0, xmm0
+    pool.emit(sqrt + b"\xC3")
+    patch_rel32(pool, [quarter], pool.here())
+    pool.emit(b"\x3D" + struct.pack("<f", 0.25))
+    general = emit_jcc32(pool, 5)                           # jne
+    pool.emit(sqrt + sqrt)
+    patch_rel32(pool, unchanged, pool.here())
+    pool.emit(b"\xC3")
+
+    patch_rel32(pool, [general], pool.here())
+    pool.emit(b"\x51\x52\x48\x83\xEC\x30")                 # push rcx; push rdx; sub rsp, 0x30
+    pool.emit(b"\xF3\x0F\x7F\x0C\x24")                     # movdqu [rsp], xmm1
+    pool.emit(b"\xF3\x0F\x7F\x54\x24\x10")                 # movdqu [rsp+0x10], xmm2
+    pool.emit(b"\xF3\x0F\x7F\x5C\x24\x20")                 # movdqu [rsp+0x20], xmm3
+    pool.emit(b"\x66\x0F\x6E\xD8")                         # movd xmm3, eax (s)
+    pool.emit(b"\x66\x0F\x7E\xC1")                         # movd ecx, xmm0 (u)
+    pool.emit(b"\x81\xF9\x00\x00\x80\x7F")                 # cmp ecx, +Inf bits
+    infinity = emit_jcc32(pool, 3)                          # jae restore
+    pool.emit(b"\x31\xD2")                                 # xor edx, edx (exponent adjustment)
+    pool.emit(b"\x81\xF9\x00\x00\x80\x00")                 # cmp ecx, min normal bits
+    normal = emit_jcc32(pool, 3)                            # jae
+    pool.emit(b"\x0F\x28\xC8")                             # movaps xmm1, xmm0
+    constant(b"\xF3\x0F\x59\x0D", "up24")                 # mulss xmm1, [2^24]
+    pool.emit(b"\x66\x0F\x7E\xC9")                         # movd ecx, xmm1
+    pool.emit(b"\xBA" + struct.pack("<i", -24))             # mov edx, -24
+    patch_rel32(pool, [normal], pool.here())
+
+    # Split u at sqrt(0.5), so the mantissa is in [sqrt(0.5), sqrt(2)).
+    split = struct.pack("<I", 0x3F3504F3)
+    pool.emit(b"\x81\xE9" + split)                          # sub ecx, split
+    pool.emit(b"\x89\xC8\xC1\xF9\x17\x01\xCA")             # mov eax, ecx; sar ecx, 23; add edx, ecx
+    pool.emit(b"\x25\xFF\xFF\x7F\x00\x05" + split)          # and eax, 0x007FFFFF; add eax, split
+    pool.emit(b"\x66\x0F\x6E\xC8\x0F\x28\xD1")             # movd xmm1, eax; movaps xmm2, xmm1
+    pool.pool_rel32(b"\xF3\x0F\x5C\x0D", ONE_OFFSET)        # subss xmm1, [1.0]
+    pool.pool_rel32(b"\xF3\x0F\x58\x15", ONE_OFFSET)        # addss xmm2, [1.0]
+    pool.emit(b"\xF3\x0F\x5E\xCA\x0F\x28\xD1")             # divss xmm1, xmm2; movaps xmm2, xmm1
+    pool.emit(b"\xF3\x0F\x59\xD2")                         # mulss xmm2, xmm2 (t^2)
+    pool.emit(b"\x66\x0F\x7E\xD9")                         # movd ecx, xmm3 (save s)
+    constant(b"\xF3\x0F\x10\x1D", "c7")                   # movss xmm3, [c7]
+    for coeff in ("c5", "c3", "c1"):
+        pool.emit(b"\xF3\x0F\x59\xDA")                     # mulss xmm3, xmm2
+        constant(b"\xF3\x0F\x58\x1D", coeff)              # addss xmm3, [coeff]
+    pool.emit(b"\xF3\x0F\x59\xD9")                         # mulss xmm3, xmm1 (log2(m))
+
+    # Keep the fractional bits when combining log2(m) with a large e and
+    # while reducing y = s * (e + log2(m)) to its integer and fractional parts.
+    pool.emit(b"\xF3\x0F\x5A\xDB\xF2\x0F\x2A\xCA")         # cvtss2sd xmm3, xmm3; cvtsi2sd xmm1, edx
+    pool.emit(b"\xF2\x0F\x58\xD9\x66\x0F\x6E\xD1")         # addsd xmm3, xmm1; movd xmm2, ecx
+    pool.emit(b"\xF3\x0F\x5A\xD2\xF2\x0F\x59\xDA")         # cvtss2sd xmm2, xmm2; mulsd xmm3, xmm2
+    constant(b"\xF2\x0F\x5F\x1D", "min_y")                # maxsd xmm3, [-150.0]
+    constant(b"\xF2\x0F\x5D\x1D", "max_y")                # minsd xmm3, [127.0]
+    pool.emit(b"\x31\xD2")                                 # xor edx, edx (normal result)
+    constant(b"\x66\x0F\x2F\x1D", "min_normal_y")         # comisd xmm3, [-126.0]
+    normal_result = emit_jcc32(pool, 3)                     # jae
+    constant(b"\xF2\x0F\x58\x1D", "subnormal_shift")      # addsd xmm3, [24.0]
+    pool.emit(b"\xFF\xC2")                                 # inc edx (scale back after exp2)
+    patch_rel32(pool, [normal_result], pool.here())
+
+    pool.emit(b"\xF2\x0F\x2D\xCB\xF2\x0F\x2A\xD1")         # cvtsd2si ecx, xmm3; cvtsi2sd xmm2, ecx
+    pool.emit(b"\xF2\x0F\x5C\xDA\xF2\x0F\x5A\xD3")         # subsd xmm3, xmm2; cvtsd2ss xmm2, xmm3
+    constant(b"\xF3\x0F\x59\x15", "ln2")                  # mulss xmm2, [ln2] (z)
+    constant(b"\xF3\x0F\x10\x0D", "exp6")                 # movss xmm1, [1/720]
+    for coeff in ("exp5", "exp4", "exp3", "exp2"):
+        pool.emit(b"\xF3\x0F\x59\xCA")                     # mulss xmm1, xmm2
+        constant(b"\xF3\x0F\x58\x0D", coeff)              # addss xmm1, [coeff]
+    for _ in range(2):
+        pool.emit(b"\xF3\x0F\x59\xCA")                     # mulss xmm1, xmm2
+        pool.pool_rel32(b"\xF3\x0F\x58\x0D", ONE_OFFSET)    # addss xmm1, [1.0]
+    pool.emit(b"\x83\xC1\x7F\xC1\xE1\x17\x66\x0F\x6E\xD9") # add ecx, 127; shl ecx, 23; movd xmm3, ecx
+    pool.emit(b"\xF3\x0F\x59\xCB\x85\xD2")                 # mulss xmm1, xmm3; test edx, edx
+    merge = emit_jcc32(pool, 4)                             # jz
+    constant(b"\xF3\x0F\x59\x0D", "down24")               # mulss xmm1, [2^-24]
+    patch_rel32(pool, [merge], pool.here())
+    pool.emit(b"\xF3\x0F\x10\xC1")                         # movss xmm0, xmm1 (merge low lane)
+
+    patch_rel32(pool, [infinity], pool.here())
+    pool.emit(b"\xF3\x0F\x6F\x0C\x24")                     # movdqu xmm1, [rsp]
+    pool.emit(b"\xF3\x0F\x6F\x54\x24\x10")                 # movdqu xmm2, [rsp+0x10]
+    pool.emit(b"\xF3\x0F\x6F\x5C\x24\x20")                 # movdqu xmm3, [rsp+0x20]
+    pool.emit(b"\x48\x83\xC4\x30\x5A\x59\xC3")             # add rsp, 0x30; pop rdx; pop rcx; ret
+
+    ln2 = math.log(2.0)
+    for name, value in (("up24", 2.0 ** 24), ("down24", 2.0 ** -24),
+                        ("c7", 2.0 / (7 * ln2)), ("c5", 2.0 / (5 * ln2)),
+                        ("c3", 2.0 / (3 * ln2)), ("c1", 2.0 / ln2), ("ln2", ln2),
+                        ("exp6", 1.0 / 720), ("exp5", 1.0 / 120), ("exp4", 1.0 / 24),
+                        ("exp3", 1.0 / 6), ("exp2", 0.5)):
+        patch_rel32(pool, refs[name], pool.here())
+        pool.emit(struct.pack("<f", value))
+    for name, value in (("min_y", -150.0), ("max_y", 127.0),
+                        ("min_normal_y", -126.0), ("subnormal_shift", 24.0)):
+        patch_rel32(pool, refs[name], pool.here())
+        pool.emit(struct.pack("<d", value))
+    while pool.here() % 16:
+        pool.emit(b"\xCC")
+    return entry
+
+
 def emit_mulss_scale(pool, reg, group):
     r = gmt.xmm_index(reg)
     pool.pool_rel32(b"\xF3" + rex_for(r) + bytes([0x0F, 0x59, ((r & 7) << 3) | 5]),
@@ -12029,7 +12158,7 @@ def emit_mulss_scale(pool, reg, group):
 
 
 def emit_divss_scale(pool, reg, group):
-    """divss xmmD, [s]: x N, exact (s = 1/N is a power of two)"""
+    """divss xmmD, [s]: x N at fixed rates, exact for a power of two."""
     r = gmt.xmm_index(reg)
     pool.pool_rel32(b"\xF3" + rex_for(r) + bytes([0x0F, 0x5E, ((r & 7) << 3) | 5]),
                     group_scale(group))
@@ -12102,30 +12231,24 @@ def emit_srcx(pool, ins, group):
 
 
 def emit_root(pool, ins, group):
-    """After the instruction: its xmmD = xmmD ** (1/N) for N = 1, 2, 4, when xmmD > 0."""
+    """After the instruction: its xmmD = xmmD ** s when xmmD > 0."""
     tr.emit_relocated(pool, ins, None)
     emit_root_chain(pool, gmt.xmm_index(ins.reg_name(ins.operands[0].reg)), group)
 
 
 def emit_blendr(pool, ins, temp, group):
-    """After the instruction, at N > 1 and 0 < xmmD < 1: T = 1 - xmmD, T =
-    T^(1/N) by the root chain, xmmD's low lane = 1 - T (its other lanes kept):
+    """After the instruction, at s != 1 and 0 < xmmD < 1: T = 1 - xmmD, T =
+    T^s by the helper, xmmD's low lane = 1 - T (its other lanes kept):
     blend_ref's float steps. Clobbers T and the flags."""
     tr.emit_relocated(pool, ins, None)
     d = gmt.xmm_index(ins.reg_name(ins.operands[0].reg))
     t = gmt.xmm_index(temp)
 
-    def jcc8(opcode):
-        pool.emit(bytes([opcode, 0]))
-        return len(pool.code)
-
-    exits = []
-    pool.pool_rel32(b"\xF6\x05", group_mask(group), trailing=b"\xFF")      # test [mask], 0xFF
-    exits.append(jcc8(0x74))                                                 # jz done: N = 1
+    exits = [emit_scale_is_one(pool, group)]
     pool.pool_rel32(rex_for(d) + bytes([0x0F, 0x2F, ((d & 7) << 3) | 5]), ZERO_OFFSET)
-    exits.append(jcc8(0x76))                                   # comiss xmmD, [0.0]; jbe done
+    exits.append(emit_jcc32(pool, 6))                          # comiss xmmD, [0.0]; jbe done
     pool.pool_rel32(rex_for(d) + bytes([0x0F, 0x2F, ((d & 7) << 3) | 5]), ONE_OFFSET)
-    exits.append(jcc8(0x73))                                   # comiss xmmD, [1.0]; jae done
+    exits.append(emit_jcc32(pool, 3))                          # comiss xmmD, [1.0]; jae done
     pool.pool_rel32(b"\xF3" + rex_for(t) + bytes([0x0F, 0x10, ((t & 7) << 3) | 5]),
                     ONE_OFFSET)                                              # movss xmmT, [1.0]
     pool.emit(gmt.enc_rr(0x5C, temp, "xmm%d" % d))                           # subss xmmT, xmmD
@@ -12134,23 +12257,17 @@ def emit_blendr(pool, ins, temp, group):
     pool.pool_rel32(b"\xF3" + rex_for(d) + bytes([0x0F, 0x58, ((d & 7) << 3) | 5]),
                     ONE_OFFSET)                                              # addss xmmD, [1.0]
     pool.emit(gmt.enc_rr(0x5C, "xmm%d" % d, temp))                           # subss xmmD, xmmT
-    for at in exits:
-        pool.code[at - 1] = len(pool.code) - at
+    patch_rel32(pool, exits, pool.here())
 
 
 def emit_srcblend(pool, ins, temp, group):
-    """T = the source's k; at N > 1 and 0 < k < 1, T = -T + 1 (1 - k, rounded
-    alike), the root chain, T = -T + 1 again: blend_ref's float steps; then
+    """T = the source's k; at s != 1 and 0 < k < 1, T = -T + 1 (1 - k, rounded
+    alike), the power helper, T = -T + 1 again: blend_ref's float steps; then
     `mulss xmmD, T`. The -1.0 sits in the stub's own bytes. Clobbers T and the
     flags; the source is only read."""
     ops = ins.operands
     dst = ins.reg_name(ops[0].reg)
     t = gmt.xmm_index(temp)
-
-    def jcc8(opcode):
-        # The division path includes two reciprocals, so use rel32 guards.
-        pool.emit(bytes([0x0F, 0x80 | (opcode & 15)]) + b"\0" * 4)
-        return len(pool.code)
 
     pool.emit(b"\xEB\x04")                                      # jmp over the constant
     neg = pool.here()
@@ -12167,9 +12284,7 @@ def emit_srcblend(pool, ins, temp, group):
             pool.emit(load)                                      # movss xmmT, m32
     elif ins.reg_name(ops[1].reg) != temp:
         pool.emit(gmt.enc_rr(0x28, temp, ins.reg_name(ops[1].reg), prefix=b""))  # movaps
-    exits = []
-    pool.pool_rel32(b"\xF6\x05", group_mask(group), trailing=b"\xFF")      # test [mask], 0xFF
-    exits.append(jcc8(0x74))                                                 # jz done: N = 1
+    exits = [emit_scale_is_one(pool, group)]
     divide = ins.mnemonic == "divss"
 
     def reciprocal():
@@ -12183,13 +12298,13 @@ def emit_srcblend(pool, ins, temp, group):
 
     if divide:
         pool.pool_rel32(rex_for(t) + bytes([0x0F, 0x2F, ((t & 7) << 3) | 5]), ONE_OFFSET)
-        exits.append(jcc8(0x76))                               # d <= 1 or NaN: unchanged
+        exits.append(emit_jcc32(pool, 6))                      # d <= 1 or NaN: unchanged
         reciprocal()                                          # k = 1/d
     else:
         pool.pool_rel32(rex_for(t) + bytes([0x0F, 0x2F, ((t & 7) << 3) | 5]), ZERO_OFFSET)
-        exits.append(jcc8(0x76))                               # k <= 0 or NaN: unchanged
+        exits.append(emit_jcc32(pool, 6))                      # k <= 0 or NaN: unchanged
         pool.pool_rel32(rex_for(t) + bytes([0x0F, 0x2F, ((t & 7) << 3) | 5]), ONE_OFFSET)
-        exits.append(jcc8(0x73))                               # k >= 1: unchanged
+        exits.append(emit_jcc32(pool, 3))                      # k >= 1: unchanged
 
     def one_minus():
         pool.pool_rel32(b"\xF3" + rex_for(t) + bytes([0x0F, 0x59, ((t & 7) << 3) | 5]), neg)
@@ -12200,13 +12315,12 @@ def emit_srcblend(pool, ins, temp, group):
     one_minus()
     if divide:
         reciprocal()                                          # d' = 1/rooted k
-    for at in exits:
-        struct.pack_into("<i", pool.code, at - 4, len(pool.code) - at)
+    patch_rel32(pool, exits, pool.here())
     pool.emit(gmt.enc_rr(0x5E if divide else 0x59, dst, temp))
 
 
 def emit_srcroot(pool, ins, temp, group):
-    """Multiply by a private copy of a per-tick factor raised to 1/N."""
+    """Multiply by a private copy of a per-tick factor raised to s."""
     ops = ins.operands
     dst = ins.reg_name(ops[0].reg)
     if ops[1].type == X.X86_OP_MEM:
@@ -12881,24 +12995,20 @@ def prove_mulflag(dec, targets, ins, extra):
 
 
 def emit_root_chain(pool, d, group):
-    """xmmD = xmmD ** (1/N): one sqrtss per set bit of the mask (1, then 2),
-    only when xmmD > 0. Clobbers the flags."""
-
-    def jcc8(opcode):
-        pool.emit(bytes([opcode, 0]))
-        return len(pool.code)
-
-    exits = []
-    # comiss xmmD, [zero]: CF or ZF (and PF, NaN) when xmmD <= 0
-    pool.pool_rel32(rex_for(d) + bytes([0x0F, 0x2F, ((d & 7) << 3) | 5]), ZERO_OFFSET)
-    exits.append(jcc8(0x76))                                         # jbe done
-    sqrt = gmt.enc_rr(0x51, "xmm%d" % d, "xmm%d" % d)
-    for bit in (1, 2):
-        pool.pool_rel32(b"\xF6\x05", group_mask(group), trailing=bytes([bit]))  # test [mask], bit
-        exits.append(jcc8(0x74))                                     # jz done
-        pool.emit(sqrt)
-    for at in exits:
-        pool.code[at - 1] = len(pool.code) - at
+    """Call the shared power helper on xmmD's low lane. Clobbers the flags."""
+    pool.emit(b"\x50")                                          # push rax
+    if d:
+        pool.emit(b"\x48\x83\xEC\x10")                          # sub rsp, 0x10
+        # The memory form of movss would clear xmm0's upper lanes on restore.
+        pool.emit(b"\xF3\x0F\x7F\x04\x24")                      # movdqu [rsp], xmm0
+        pool.emit(gmt.enc_rr(0x10, "xmm0", "xmm%d" % d))         # movss xmm0, xmmD
+    pool.pool_rel32(b"\x8B\x05", group_scale(group))              # mov eax, [s]
+    pool.pool_rel32(b"\xE8", pool.code_off)                      # call pow_helper (first in pool)
+    if d:
+        pool.emit(gmt.enc_rr(0x10, "xmm%d" % d, "xmm0"))         # movss xmmD, xmm0
+        pool.emit(b"\xF3\x0F\x6F\x04\x24")                      # movdqu xmm0, [rsp]
+        pool.emit(b"\x48\x83\xC4\x10")                          # add rsp, 0x10
+    pool.emit(b"\x58")                                          # pop rax
 
 
 def prove_callgate(dec, after):
@@ -12923,30 +13033,23 @@ def prove_callgate(dec, after):
 
 
 def emit_blend(pool, group):
-    """At N > 1 and 0 < xmm2 < 1: xmm2 = 1 - (1 - xmm2)^(1/N), by the root chain
+    """At s != 1 and 0 < xmm2 < 1: xmm2 = 1 - (1 - xmm2)^s, by the helper
     on xmm4, the result merged into xmm2's low lane from xmm5 (both volatile
     and no argument of the clamped approach; xmm2's other lanes are kept).
     Otherwise xmm2 is left as it is. Clobbers the flags (dead at a call)."""
 
-    def jcc8(opcode):
-        pool.emit(bytes([opcode, 0]))
-        return len(pool.code)
-
-    exits = []
-    pool.pool_rel32(b"\xF6\x05", group_mask(group), trailing=b"\xFF")    # test [mask], 0xFF
-    exits.append(jcc8(0x74))                                              # jz done: N = 1
+    exits = [emit_scale_is_one(pool, group)]
     pool.pool_rel32(b"\x0F\x2F\x15", ZERO_OFFSET)                          # comiss xmm2, [0.0]
-    exits.append(jcc8(0x76))                                              # jbe done: k <= 0, NaN
+    exits.append(emit_jcc32(pool, 6))                                     # jbe done: k <= 0, NaN
     pool.pool_rel32(b"\x0F\x2F\x15", ONE_OFFSET)                           # comiss xmm2, [1.0]
-    exits.append(jcc8(0x73))                                              # jae done: k >= 1
+    exits.append(emit_jcc32(pool, 3))                                     # jae done: k >= 1
     pool.pool_rel32(b"\xF3\x0F\x10\x25", ONE_OFFSET)                      # movss xmm4, [1.0]
     pool.emit(b"\xF3\x0F\x5C\xE2")                                        # subss xmm4, xmm2
     emit_root_chain(pool, 4, group)
     pool.pool_rel32(b"\xF3\x0F\x10\x2D", ONE_OFFSET)                      # movss xmm5, [1.0]
     pool.emit(b"\xF3\x0F\x5C\xEC")                                        # subss xmm5, xmm4
     pool.emit(b"\xF3\x0F\x10\xD5")                                        # movss xmm2, xmm5
-    for at in exits:
-        pool.code[at - 1] = len(pool.code) - at
+    patch_rel32(pool, exits, pool.here())
 
 
 def emit_fn_gate(pool, counter, group, ret0=False):
@@ -14948,6 +15051,7 @@ def main():
         d["probe"] = n
 
     pool = tr.Pool(CODE_OFFSET)
+    pow_helper = emit_pow_helper(pool)
     orig = bytearray()
     win_rows, site_rows = [], []
     for wi, w in enumerate(windows):
@@ -15125,7 +15229,7 @@ def main():
              "static const uint32_t kWorldFrameCounterRva = 0x%X;" % tr.FRAME_COUNTER,
              "static const uint32_t kWorldGroupStride = %d;  // group g: uint8 mask at [g*8], "
              "mask << 1 at [g*8+1], stock mode at [g*8+2], the timer families' mask "
-             "at [g*8+3] while it is on, float s = 1/N at [g*8+4]" %
+             "at [g*8+3] while it is on, float s at [g*8+4]" %
              GROUP_STRIDE,
              "static const uint32_t kWorldZeroOffset = 0x%X;  // float 0.0, then 1.0" %
              ZERO_OFFSET,
@@ -15139,12 +15243,13 @@ def main():
              "static const uint32_t kWorldProbeOffset = 0x%X;  // uint32 passes per site" %
              PROBE_OFFSET,
              "static const uint32_t kWorldCodeOffset = 0x%X;" % CODE_OFFSET,
+             "static const uint32_t kWorldPowHelperOffset = 0x%X;" % pow_helper,
              "static const uint32_t kWorldPoolSize = 0x%X;" % pool.here(),
              "static const int kWorldGroups = %d;" % len(GROUPS),
              "static const char* const kWorldGroupName[] = {%s};" %
              ", ".join('"%s"' % g for g in GROUPS),
              "// site kinds: 0 lin K*s, 1 sq K*s^2, 2 scaled source, 3 scaled result,",
-             "// 4 scaled destination first, 5 root f^(1/N), 6 function run on stock ticks only,",
+             "// 4 scaled destination first, 5 root f^s, 6 function run on stock ticks only,",
              "// 7 counter skipped between stock ticks, 8 function run on stock ticks only that",
              "// returns 0 between them, 9 scaled constructor argument, 10/11 a rate's change",
              "// kept on the first/last tick of each stock period and zeroed on the others,",
@@ -15157,7 +15262,7 @@ def main():
              "// 22 a scaled source applied as (xmmD / s op src) * s, with no register borrowed,",
              "// 23 an enemy's speed scaled as read (a step's only factor of time), 24 a call",
              "// retargeted at a stub that scales its limit register, 25 the same, and the",
-             "// clamped approach's per-tick blend k made 1 - (1 - k)^(1/N); for 24 and 25",
+             "// clamped approach's per-tick blend k made 1 - (1 - k)^s; for 24 and 25",
              "// `window` indexes kWorldCalls, 26 a length (1 << flag) x n times N, 27 a",
              "// call answering no (al = 0) between stock ticks (kWorldCalls too), 28 a",
              "// stored integer wait times N, 29 a literal blend, 30/31 computed blend",

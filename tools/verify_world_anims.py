@@ -218,6 +218,7 @@ def parse_header(path=HDR):
                 stride=const("kWorldGroupStride"), zero=const("kWorldZeroOffset"),
                 live_mode=const("kWorldLiveModeOffset") if "kWorldLiveModeOffset" in text else 0x88,
                 code_off=const("kWorldCodeOffset"), pool_size=const("kWorldPoolSize"),
+                pow_helper=const("kWorldPowHelperOffset") if "kWorldPowHelperOffset" in text else None,
                 counter_off=const("kWorldCounterOffset"),
                 counter_stride=const("kWorldCounterStride"),
                 probe_off=const("kWorldProbeOffset"), groups=const("kWorldGroups"),

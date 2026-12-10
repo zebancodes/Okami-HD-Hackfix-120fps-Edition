@@ -56,6 +56,8 @@ for b in scale root gate literal mask2 smode intn; do
     job fail world_anims_break_$b tools/verify_world_anims.py --states $BREAK_STATES \
         --seed "$SEED" --break $b
 done
+job pass pow_helper tools/verify_pow_helper.py
+job fail pow_helper_break_pow tools/verify_pow_helper.py --break pow
 job pass cave_pressure tools/verify_cave_pressure.py
 job fail cave_pressure_break_old tools/verify_cave_pressure.py --break old
 job pass check_patch_sites tools/check_patch_sites.py
