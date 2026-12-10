@@ -71,6 +71,7 @@ static void updateIntegerSkips(uint32_t fc, bool dupFrame);  // data-only F1 gat
 static void updateMenuTransitions(uint32_t fc, bool dupFrame);  // M2 menu transitions: pool data and field watch, per tick
 static const char* menuTransitionState();
 static void updateWorldAnims(bool dupFrame);  // world animations: each group's per-tick pool data
+static void updateVariableConsumers(uint32_t fc, bool dupFrame);
 static void updateTaskWaits(uint32_t fc, bool dupFrame);  // task waits: the skip byte, per tick
 static const char* worldAnimState();
 static void updateDayClock(uint32_t fc, bool dupFrame);  // data-only day/night gate
@@ -6823,7 +6824,7 @@ static void updateModeMultipliers() {
         return;
     }
     bool on = g_cfg.fixModeMultipliers && g_fps60 && !g_timerFixMuted;
-    int32_t want = (on && g_fpsImmsFast) ? 4 : 2;
+    int32_t want = (!g_cfg.variableDt && on && g_fpsImmsFast) ? 4 : 2;
     if (*g_modeMult != want) {
         *g_modeMult = want;
         logf("mode multipliers -> x%d", want);
@@ -7395,6 +7396,15 @@ extern "C" void frameClockOnTick() {
         const double seedDt = hz > 0 ? 1.0 / static_cast<double>(hz) : 1.0 / 60.0;
         frameTimeClockStep(g_frameClock, now, freq, fc, clockActive, stockModeByte(), seedDt);
     }
+    // flower_tick has just written the stock configuration. Sample its
+    // context above, then publish the 60 Hz configuration for tick consumers.
+    if (g_cfg.variableDt && clockActive && g_eng.fpsByte && g_eng.modeByte &&
+        g_eng.fpsByte + 1 == g_eng.modeByte) {
+        *(volatile uint32_t*)(g_eng.modeByte - 9) = 2u;
+        *(volatile uint32_t*)(g_eng.modeByte - 5) = 1u;
+        *(volatile uint8_t*)g_eng.fpsByte = 60u;
+        *(volatile uint8_t*)g_eng.modeByte = 1u;
+    }
     if (g_timerMask) {
         const uint8_t mask = actionTimerLogicalMask();
         g_timerLogicalMask = mask;
@@ -7420,6 +7430,7 @@ extern "C" void frameClockOnTick() {
     constPoolsOnTick();
     updateMenuTransitions(fc, dupFrame);
     updateWorldAnims(dupFrame);
+    updateVariableConsumers(fc, dupFrame);
     updateTaskWaits(fc, dupFrame);
     uint32_t* slots = (uint32_t*)g_fcPage;
     if (!slots) {
@@ -7951,6 +7962,7 @@ extern "C" __declspec(dllexport) int OkamiFixedFrameClockSelfTest(const char* ma
 #include "integer_skip_runtime.h"
 #include "day_clock_runtime.h"
 #include "brush_watch_runtime.h"
+#include "variable_consumers.h"
 
 // Per-tick phase steps at 60 fps
 //
@@ -8259,6 +8271,7 @@ static const NearRequest kNearRequests[] = {
     {"day clock", kDayPoolSize},
     {"menus", kMenuPoolSize},
     {"world anims", kWorldPoolSize},
+    {"variable consumers", kVariableConsumersPoolSize},
     {"task waits", kTaskWaitPoolSize},
     {"draw distance", 4096},
     {"harness", 4096},
@@ -8333,8 +8346,14 @@ static int nearCheckRequests(FILE* rep, const char* label, const uint8_t* main, 
             g_nearChunkCount, clear);
     fails += (handed < needed) + reach + align + overlap + !mutual + clear;
     // the world animations' pool given back (as a rollback does) and asked for again
-    int w = kNearRequestCount - 4;
-    if (got[w]) {
+    int w = -1;
+    for (int i = 0; i < kNearRequestCount; i++) {
+        if (strcmp(kNearRequests[i].what, "world anims") == 0) {
+            w = i;
+            break;
+        }
+    }
+    if (w >= 0 && got[w]) {
         freeNear(got[w]);
         uint8_t* again = allocNear((uint8_t*)main, kNearRequests[w].size);
         bool zero = again != nullptr;
@@ -14183,6 +14202,8 @@ static void setFrameRate(int next, bool enableVariableDt = false) {
     // the ladder follows g_fast120 in the watcher's same pass
 }
 
+#include "variable_consumers_runtime.h"
+
 // ---------------------------------------------------------------------------
 // Scene control: in-game tests without a player (tools/scene.py)
 // ---------------------------------------------------------------------------
@@ -15389,6 +15410,7 @@ static DWORD WINAPI watcherThread(LPVOID) {
 #ifdef OKAMI_TRACER
     tracerInstall();
 #endif
+    installVariableConsumers();
     nearLogPool("after the installs");
     noteInstallProblems();
     startOverlayWindow();

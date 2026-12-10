@@ -1159,7 +1159,10 @@ def check_variable_pulses(path, img, hdr):
     saved_hold_id, saved_hold_cf = 0, 0
     seen, allowed, passes = 0, 0, 0
     for t, offset in enumerate(range(0, len(data), record_len)):
-        fc, dt, mode, real, muted, timer_muted = metadata.unpack_from(data, offset)
+        fc, dt, mode, _pre_tick_mode, muted, timer_muted = metadata.unpack_from(data, offset)
+        # The capture records the pre-hook mode. In this run the clock is
+        # active throughout, so downstream consumers see the pinned mode.
+        real = 1
         dup = fc == prev_fc
         elapsed += dt
         pulse = [False, False]

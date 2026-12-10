@@ -127,6 +127,10 @@ job pass task_waits tools/verify_task_waits.py
 for b in tag kill clear hist; do
     job fail task_waits_break_$b tools/verify_task_waits.py --break $b
 done
+job pass variable_consumers tools/verify_variable_consumers.py
+for b in gate scale; do
+    job fail variable_consumers_break_$b tools/verify_variable_consumers.py --break "$b"
+done
 for v in menu_transitions const_pools frame_clocks day_clock integer_skips shadow_mode \
          stick_drift brush_watch loading_watch turn_callers stubs turn_stub install_failure \
          fault_guard draw_distance enemy_watch; do

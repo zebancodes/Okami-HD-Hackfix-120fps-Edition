@@ -575,6 +575,15 @@ def all_sites(img):
             raise ValueError("task wait call duplicates another family at main+%X" % rva)
         sites[rva] = (label, len(raw), raw)
     DETOUR.add(TASK_WINDOW)
+    from verify_variable_consumers import parse_header
+    consumers = parse_header()["sites"]
+    print("  %-22s %4d entries (whole relocation windows)"
+          % ("variable_consumers.h", len(consumers)))
+    for rva, _stub, raw in consumers:
+        if rva in sites:
+            raise ValueError("variable consumer duplicates another family at main+%X" % rva)
+        sites[rva] = ("variable_consumers.h", len(raw), raw)
+    DETOUR.add("variable_consumers.h")
     detours = detours + [c for c in clocks if c[2] == CLOCKS_TICK]
     return sites, detours, hoist_loads
 
