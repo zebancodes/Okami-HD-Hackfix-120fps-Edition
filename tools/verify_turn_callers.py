@@ -10,12 +10,14 @@ shipped table), whatever the caller passes.
    export, which maps main.dll without running any of it, runs the real
    installs of the mode constants and the turn rate, and writes the cave, the
    patched bytes and what the watcher's updates leave -- the square-root count,
-   the private pairs, the real table -- at 30, 60 and 120 fps, and with the
-   movement fixes muted.
+   ts for the helper, the private pairs, the real table -- at 30, 60 and 120
+   fps, with the movement fixes muted, and under VariableDt at 144, 165 and
+   240 fps (count 3: (1 - k)^ts by the pow helper) and at 60/120/30.
 
 2. Recomputes here what the installed bytes must be: the hook's jump, every
    table read's displacement (at its private pair), every bypassed call's
-   rel32 (at the relocated prologue).
+   rel32 (at the relocated prologue), and the pow helper after the prologue:
+   its wrapper and, byte for byte, gen_world_anims' helper at that address.
 
 3. Emulates under Unicorn, main.dll mapped where the DLL loaded it and the cave
    where the DLL allocated it, in every state:
@@ -30,6 +32,11 @@ shipped table), whatever the caller passes.
        turn (3A7378..3A739D, an unscaled constant);
      * every bypassed call as installed: the original function's result with
        the same k, unconverted, even with the hook converting.
+     * every converting state, from random registers: the stub keeps every
+       register but rsp/xmm2-xmm4 (and the upper lanes the original keeps).
+
+   At ts = p/q (lowest terms) the gap after q updates must be the gap p stock
+   updates leave: 30/144 = 5/24 is 24 updates against 5 stock ones.
 
     .venv/Scripts/python tools/verify_turn_callers.py [--dll .build/bin/dinput8.dll]
     --break table    emulate the original table reads (the double scaling)
@@ -39,9 +46,11 @@ each of which must then FAIL. Exits non-zero on any mismatch.
 import argparse
 import csv
 import ctypes
+from fractions import Fraction
 import hashlib
 import math
 import os
+import random
 import re
 import shutil
 import struct
@@ -59,6 +68,7 @@ except ImportError:
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from gamedir import GAME  # noqa: E402
+import gen_world_anims as gwa  # noqa: E402
 
 ROOT = os.path.normpath(os.path.join(HERE, ".."))
 HDR = os.path.join(ROOT, "src", "turn_callers.h")
@@ -199,7 +209,7 @@ def main():
         return 1
     v = {p[0]: int(p[1], 16) for p in (ln.split() for ln in report.splitlines())
          if len(p) == 2 and p[0] in ("main", "cave", "stub", "plain", "pairs", "count", "one",
-                                     "zero")}
+                                     "zero", "scale")}
     base, cave = v["main"], v["cave"]
     cave_bytes = open(os.path.join(work, "cave.bin"), "rb").read()
     states = list(csv.DictReader(open(os.path.join(work, "states.csv"))))
@@ -240,8 +250,23 @@ def main():
         "<i", base + TURN + len(TURN_ORIG) - (v["plain"] + len(TURN_ORIG) + 5))
     if plain_code != want_plain:
         wrong.append("the relocated prologue")
-    print("installed bytes: hook, %d table reads, %d bypassed calls, the plain entry:"
-          " %d differ%s" % (len(reads), len(bypass), len(wrong),
+    if v["scale"] != v["count"] + 4:
+        wrong.append("the scale slot (%X, want count + 4)" % (v["scale"] - cave))
+    helper = (v["plain"] + len(TURN_ORIG) + 5 + 15) & ~15
+    import verify_turn_stub as vts  # its wrapper and gen_world_anims' pool interface
+    gwa.ZERO_OFFSET = v["zero"] - cave
+    gwa.ONE_OFFSET = v["one"] - cave
+    pool = vts.Pool(helper + len(vts.WRAPPER) - cave)
+    gwa.emit_pow_helper(pool)
+    want_helper = vts.WRAPPER + bytes(pool.code)
+    if cave_bytes[helper - cave:helper - cave + len(want_helper)] != want_helper:
+        wrong.append("the pow helper")
+    if v["pairs"] != helper + len(want_helper):
+        wrong.append("the pairs (at +%X, want +%X after the helper)"
+                     % (v["pairs"] - cave, helper + len(want_helper) - cave))
+    print("installed bytes: hook, %d table reads, %d bypassed calls, the plain entry, the"
+          " %d-byte pow helper: %d differ%s" % (len(reads), len(bypass), len(want_helper),
+                                                len(wrong),
                              (": " + ", ".join(wrong[:6])) if wrong else ""))
     fails += len(wrong)
     if args.brk == "table":
@@ -261,6 +286,7 @@ def main():
 
     def load_state(st):
         m.mu.mem_write(v["count"], bytes([int(st["count"])]))
+        m.w32(v["scale"], int(st["scale"], 16))
         for i, e in enumerate(entries):
             m.w32(v["pairs"] + 8 * i, int(st["fast%d" % i], 16))
             m.w32(v["pairs"] + 8 * i + 4, int(st["stock%d" % i], 16))
@@ -308,7 +334,12 @@ def main():
             return abs(gap) < 1e-6
         return abs(gap / want - 1.0) <= TOL
 
-    ticks = {"30": 1, "60": 2, "120": 4}
+    def ticks(st):
+        """(updates here, stock updates) covering the same time: ts = 30/fps"""
+        r = Fraction(30, int(st["fps"]))
+        return r.denominator, r.numerator
+
+    stock_ns = sorted({ticks(st)[1] for st in states})
 
     # 3a/3b. every table read, and the gap its caller's coefficient leaves
     stock_world()
@@ -316,16 +347,24 @@ def main():
     stock_gap = {}
     for r in reads:
         k = f32(stock_read[r["rva"]] - 1.0)
-        stock_gap[r["rva"]] = wrap(TARGET - approach(k, FACING))
+        facing = FACING
+        for i in range(1, stock_ns[-1] + 1):
+            facing = approach(k, facing)
+            stock_gap[r["rva"], i] = wrap(TARGET - facing)
     consts = sorted({float(re.match(r"([0-9.e-]+)@", row["coefficient"]).group(1))
                      for row in rows if row["cls"] == "convert" and
                      re.match(r"[0-9.e-]+@[0-9A-F]+$", row["coefficient"])})
-    stock_const = {k: wrap(TARGET - approach(f32(k), FACING)) for k in consts}
+    stock_const = {}
+    for k in consts:
+        facing = FACING
+        for i in range(1, stock_ns[-1] + 1):
+            facing = approach(f32(k), facing)
+            stock_const[k, i] = wrap(TARGET - facing)
     bad_reads, bad_gaps, checked = [], [], 0
     for st in states:
         muted = st["muted"] == "1"
         converting = int(st["count"]) != 0
-        n = ticks[st["fps"]]
+        n, ns = ticks(st)
         # the original read in this state, for the transparency check
         patched_world(st)
         orig_read = {}
@@ -347,11 +386,11 @@ def main():
                 facing = approach(k, facing)
             gap = wrap(TARGET - facing)
             checked += 1
-            if not same_gap(gap, stock_gap[r["rva"]]):
-                bad_gaps.append("%s fps: table read %X (g %.3g): gap %.6f after %d updates,"
-                                " stock %.6f after 1" % (st["fps"], r["rva"],
-                                                         stock_g[entries[r["pair"]]], gap, n,
-                                                         stock_gap[r["rva"]]))
+            if not same_gap(gap, stock_gap[r["rva"], ns]):
+                bad_gaps.append("%s: table read %X (g %.3g): gap %.6f after %d updates,"
+                                " stock %.6f after %d" % (st["state"], r["rva"],
+                                                          stock_g[entries[r["pair"]]], gap, n,
+                                                          stock_gap[r["rva"], ns], ns))
         if muted:
             continue
         for k in consts:
@@ -360,15 +399,16 @@ def main():
                 facing = approach(f32(k), facing)
             gap = wrap(TARGET - facing)
             checked += 1
-            if not same_gap(gap, stock_const[k]):
-                bad_gaps.append("%s fps: constant %.3g: gap %.6f after %d updates, stock %.6f"
-                                % (st["fps"], k, gap, n, stock_const[k]))
+            if not same_gap(gap, stock_const[k, ns]):
+                bad_gaps.append("%s: constant %.3g: gap %.6f after %d updates, stock %.6f"
+                                " after %d" % (st["state"], k, gap, n, stock_const[k, ns], ns))
     print("table reads: %d x %d states, converting -> the stock g, otherwise the original's"
           " value: %d wrong" % (len(reads), len(states), len(bad_reads)))
     for b in bad_reads[:8]:
         print("  FAIL " + b)
-    print("heading gap: %d cases (%d table reads, %d constants: %s) at 30/60/120 fps against"
-          " one stock update: %d wrong" % (checked, len(reads), len(consts),
+    print("heading gap: %d cases (%d table reads, %d constants: %s) at 30/60/120 fps and"
+          " VariableDt 144/165/240 against the stock updates of the same time: %d wrong"
+          % (checked, len(reads), len(consts),
                                            " ".join("%g" % k for k in consts), len(bad_gaps)))
     for b in bad_gaps[:8]:
         print("  FAIL " + b)
@@ -393,36 +433,42 @@ def main():
     for name, site in (("jump handler 3B553F (table 7A82C0)", jump_handler),
                        ("ground turn 3A7390 (constant 0.6)", ground_turn)):
         stock_world()
-        want = wrap(TARGET - site(FACING))
+        want_n = {}
+        facing = FACING
+        for i in range(1, stock_ns[-1] + 1):
+            facing = site(facing)
+            want_n[i] = wrap(TARGET - facing)
+        want = want_n[1]
         line = []
         for st in states:
             if st["muted"] == "1":
                 continue
             patched_world(st)
+            n, ns = ticks(st)
             facing = FACING
-            for _ in range(ticks[st["fps"]]):
+            for _ in range(n):
                 facing = site(facing)
             gap = wrap(TARGET - facing)
-            ok = same_gap(gap, want)
+            ok = same_gap(gap, want_n[ns])
             line.append("%s %.5f%s" % (st["state"], gap, "" if ok else " WRONG"))
             if not ok:
                 bad_e2e.append("%s at %s fps: gap %.6f, stock %.6f" % (name, st["fps"], gap,
-                                                                        want))
+                                                                        want_n[ns]))
         print("  %s: stock gap %.5f | %s" % (name, want, " | ".join(line)))
     print("end to end: %d wrong" % len(bad_e2e))
     for b in bad_e2e:
         print("  FAIL " + b)
     fails += len(bad_e2e)
 
-    # 3d. the bypassed calls, with the hook converting at 120
-    st120 = next(s for s in states if s["state"] == "120")
+    # 3d. the bypassed calls, with the hook converting at 120 and at 144 (the helper)
+    conv = [next(s for s in states if s["state"] == n) for n in ("120", "144")]
     bad_bp = []
     for b in bypass:
         a = base + b["rva"]
-        for k in (0.25, 0.5, 0.75):
+        for k, stc in ((k, stc) for stc in conv for k in (0.25, 0.5, 0.75)):
             stock_world()
             want = approach(f32(k), FACING)            # the original, unconverted
-            patched_world(st120)
+            patched_world(stc)
             if b["orig"][0] == 0xE8:                   # a call: it returns to a + 5
                 m.run(a, a + 5, xmm={0: TARGET, 1: FACING, 2: f32(k)})
             else:                                      # a tail jump: to our sentinel
@@ -432,11 +478,62 @@ def main():
                 bad_bp.append("%X with k %.2f: %.7f, the original gives %.7f"
                               % (b["rva"], k, got, want))
                 break
-    print("bypassed calls: %d, with the hook converting at 120 fps, give the original"
-          " function's result: %d wrong" % (len(bypass), len(bad_bp)))
+    print("bypassed calls: %d, with the hook converting at 120 and 144 fps, give the"
+          " original function's result: %d wrong" % (len(bypass), len(bad_bp)))
     for b in bad_bp:
         print("  FAIL " + b)
     fails += len(bad_bp)
+
+    # 3e. what the stub keeps: from random registers, run the hook to the
+    # resume (past the relocated prologue) in every converting state
+    rnd = random.Random(2026)
+    bad_regs, reg_runs = [], 0
+    mask = (1 << 128) - 1
+    for st in states:
+        if int(st["count"]) == 0:
+            continue
+        patched_world(st)
+        for k in (0.05, 0.3, 0.6, 0.95, 1.5, -0.2):
+            mu = m.mu
+            gpr = {r: rnd.getrandbits(64) for r in GPR if r != "rsp"}
+            rsp = STACK - 0x800 - 8
+            mu.mem_write(rsp, struct.pack("<Q", SENTINEL))
+            for r, val in gpr.items():
+                mu.reg_write(GPR[r], val)
+            mu.reg_write(U.UC_X86_REG_RSP, rsp)
+            xin = [rnd.getrandbits(128) for _ in range(16)]
+            xin[2] = (xin[2] & ~0xFFFFFFFF) | fbits(f32(k))
+            for i in range(16):
+                mu.reg_write(XMM[i], xin[i])
+            mu.reg_write(U.UC_X86_REG_EFLAGS, 2)
+            mu.emu_start(base + TURN, base + TURN + len(TURN_ORIG), count=1000)
+            reg_runs += 1
+            why = []
+            for r, val in gpr.items():
+                if mu.reg_read(GPR[r]) != val:
+                    why.append(r)
+            if mu.reg_read(U.UC_X86_REG_RSP) != rsp - 0x58:
+                why.append("rsp")
+            for i in list(range(0, 2)) + list(range(5, 16)):
+                if mu.reg_read(XMM[i]) & mask != xin[i]:
+                    why.append("xmm%d" % i)
+            if bytes(mu.mem_read(rsp - 0x58 + 0x40, 16)) != xin[6].to_bytes(16, "little"):
+                why.append("the spilled xmm6")
+            if 0 < k < 1:
+                n = Fraction(30, int(st["fps"]))
+                want_k = -math.expm1(float(n) * math.log1p(-f32(k)))
+                got_k = bitsf(mu.reg_read(XMM[2]))
+                if abs(got_k / want_k - 1.0) > 1e-5:
+                    why.append("k %.9g, want %.9g" % (got_k, want_k))
+            elif bitsf(mu.reg_read(XMM[2])) != f32(k) or mu.reg_read(XMM[2]) != xin[2]:
+                why.append("xmm2 changed for k %.2f" % k)
+            if why:
+                bad_regs.append("%s k %.2f: %s" % (st["state"], k, ", ".join(why)))
+    print("registers: %d runs from random state in the converting states, every register"
+          " but rsp/xmm2-xmm4 kept: %d wrong" % (reg_runs, len(bad_regs)))
+    for b in bad_regs[:8]:
+        print("  FAIL " + b)
+    fails += len(bad_regs)
 
     print("\nwork dir %s\n%s" % (work, "FAILED (%d)" % fails if fails else
                                   "turn rate callers verified"))

@@ -28,6 +28,7 @@ static uint8_t* g_mtPool = nullptr;
 static bool g_mtReady = false;
 static int g_mtKept = 0;
 static volatile LONG g_mtN = 1;          // ticks per stock tick the pool holds now
+static float g_mtS = 1.0f;               // VariableDt: the s the pool holds now
 
 static void menuTransitionsApply(unsigned n) {
     volatile uint8_t* p = g_mtPool;
@@ -40,6 +41,32 @@ static void menuTransitionsApply(unsigned n) {
         *(volatile float*)(p + l.slot) = v;
     }
     InterlockedExchange(&g_mtN, (LONG)n);
+}
+
+// VariableDt: s is the frame clock's share of a stock tick, any value. The
+// mask stays 0, every tick runs the update (the stock-tick cadence is not
+// this path's), and at s = 1 the slots hold the shipped constants exactly.
+static void menuTransitionsApplyVariable(float s) {
+    volatile uint8_t* p = g_mtPool;
+    p[kMenuMaskOffset] = 0;
+    *(volatile float*)(p + kMenuScaleOffset) = s;
+    for (const auto& l : kMenuLiterals) {
+        float k = *(const float*)(g_eng.main + l.constRva);
+        float v = s == 1.0f ? k : l.kind == 0 ? k * s : powf(k, s);
+        *(volatile float*)(p + l.slot) = v;
+    }
+    g_mtS = s;
+}
+
+// s for this tick under VariableDt; 1 wherever menuTransitionsN() gives 1.
+static float menuTransitionsS() {
+    if (!g_mtReady || !g_fcHooked || !g_cfg.fixMenuTransitions || g_cfg.passthrough ||
+        !g_fps60 || g_phaseFixMuted || !g_shadowOn || !g_shadowMode) {
+        return 1.0f;
+    }
+    uint8_t mode = *g_shadowMode;
+    float s = mode == 1 ? g_frameClock.s60 : mode == 2 ? g_frameClock.s30 : 1.0f;
+    return s > 0.0f && s <= 4.0f ? s : 1.0f;  // past that, not a clock reading
 }
 
 // N for this tick: fps over the stock context's rate while the family is on.
@@ -237,9 +264,16 @@ static void menuTransitionWatchOnTick() {
 // From the per-tick hook: the pool's data, then the watch.
 static void updateMenuTransitions() {
     if (g_mtPool) {
-        unsigned n = menuTransitionsN();
-        if (n != (unsigned)g_mtN) {
-            menuTransitionsApply(n);
+        if (g_cfg.variableDt) {
+            float s = menuTransitionsS();
+            if (s != g_mtS) {
+                menuTransitionsApplyVariable(s);
+            }
+        } else {
+            unsigned n = menuTransitionsN();
+            if (n != (unsigned)g_mtN) {
+                menuTransitionsApply(n);
+            }
         }
     }
     menuTransitionWatchOnTick();
@@ -343,6 +377,7 @@ static void installMenuTransitions() {
     // N = 1 before any jump exists: every stub is the original code
     g_mtPool = pool;
     menuTransitionsApply(1);
+    g_mtS = 1.0f;
     g_mtPool = nullptr;
     uint8_t jumps[kMtWindows][32];
     uint8_t disps[kMtLiterals][4];

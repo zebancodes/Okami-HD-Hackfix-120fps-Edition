@@ -65,6 +65,7 @@ static void updateSlowFrame();  // defined with the frame-counter oscillators
 static void logFixState(const char* why);  // defined with the A/B mute flags
 static bool applyShadowMode(bool on);  // defined with the shadow mode byte
 static void updateTurnPairs();  // defined with the turn rate
+static void updateSpeedFix();   // defined with the movement fixes; per tick under VariableDt
 static void updateIntegerSkips();  // data-only F1 gate, also refreshed on flower_tick
 static void updateMenuTransitions();  // M2 menu transitions: pool data and field watch, per tick
 static const char* menuTransitionState();
@@ -5960,6 +5961,10 @@ static float patchTimeScale() {
     if (!g_fps60) {
         return 1.0f;
     }
+    if (g_cfg.variableDt) {
+        // the frame clock's share of a 30 Hz tick, this tick
+        return g_frameClock.s30;
+    }
     return g_fpsImmsFast ? 0.25f : 0.5f;
 }
 
@@ -6472,6 +6477,28 @@ static float* g_modeHalf = nullptr;   // the private 0.5 the selects now read
 static int g_modeSelectsPatched = 0;
 static int g_modeTablesOk = 0;
 static float g_modeTableTs = 0.0f;    // the exponent the table currently holds
+static bool g_modeTablesDirectWrite = false;  // the tables' pages take a plain store
+
+// Every page of [lo, hi) committed and writable as it stands, so a per-tick
+// store needs no VirtualProtect. Image data pages not yet written are
+// copy-on-write, which a store turns into a private read-write page.
+static bool directWritable(const void* lo, const void* hi) {
+    const uint8_t* p = (const uint8_t*)((uintptr_t)lo & ~(uintptr_t)0xFFF);
+    while (p < (const uint8_t*)hi) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery(p, &mbi, sizeof(mbi)) != sizeof(mbi) || mbi.State != MEM_COMMIT ||
+            (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) {
+            return false;
+        }
+        DWORD prot = mbi.Protect & 0xFF;
+        if (prot != PAGE_READWRITE && prot != PAGE_EXECUTE_READWRITE && prot != PAGE_WRITECOPY &&
+            prot != PAGE_EXECUTE_WRITECOPY) {
+            return false;
+        }
+        p = (const uint8_t*)mbi.BaseAddress + mbi.RegionSize;
+    }
+    return true;
+}
 
 static void installModeConstants() {
     if (!g_cfg.fixModeConstants || !g_eng.main) {
@@ -6490,6 +6517,14 @@ static void installModeConstants() {
         return;
     }
     g_modeTablesOk = total;
+    {
+        uint32_t lo = kModeTables[0].rva, hi = kModeTables[0].rva;
+        for (const ModeTable& t : kModeTables) {
+            lo = t.rva < lo ? t.rva : lo;
+            hi = t.rva > hi ? t.rva : hi;
+        }
+        g_modeTablesDirectWrite = directWritable(g_eng.main + lo, g_eng.main + hi + 4);
+    }
 
     uint8_t* cave = allocNear(g_eng.main, sizeof(float) * 4);
     if (!cave) {
@@ -6512,9 +6547,49 @@ static void installModeConstants() {
             }
         }
     }
-    logf("mode constants: %d damping entries verified, %d of %d selects retargeted",
+    logf("mode constants: %d damping entries verified, %d of %d selects retargeted%s",
          g_modeTablesOk, g_modeSelectsPatched,
-         (int)(sizeof(kModeSelects) / sizeof(kModeSelects[0])));
+         (int)(sizeof(kModeSelects) / sizeof(kModeSelects[0])),
+         g_modeTablesDirectWrite ? "" : "; tables need a protection change per write");
+}
+
+// VariableDt: per tick on the game thread, ts changing every tick. The wanted
+// values are recomputed only when (on, ts) changes, written with a plain store
+// where the pages allow it, and logged only when the fix turns on or off.
+static void updateModeConstantsVariable(bool on, float ts) {
+    static const int kN = (int)(sizeof(kModeTables) / sizeof(kModeTables[0]));
+    static float want[kN];
+    static bool cached = false, cachedOn = false, loggedOn = false, logged = false;
+    static float cachedTs = 0.0f;
+    if (!cached || cachedOn != on || cachedTs != ts) {
+        bool stock = (ts >= 0.499f && ts <= 0.501f);
+        for (int i = 0; i < kN; i++) {
+            want[i] = stock ? kModeTables[i].fast : powf(kModeTables[i].stock, ts);
+        }
+        cached = true;
+        cachedOn = on;
+        cachedTs = ts;
+    }
+    int fixed = 0;
+    for (int i = 0; i < kN; i++) {
+        float* slot = (float*)(g_eng.main + kModeTables[i].rva);
+        if (*(volatile float*)slot != want[i]) {
+            if (g_modeTablesDirectWrite) {
+                *(volatile float*)slot = want[i];
+            } else {
+                writeProtected(slot, &want[i], sizeof(float));
+            }
+            fixed++;
+        }
+    }
+    if (fixed && (!logged || loggedOn != on)) {
+        logf("mode constants -> %s (k^ts per tick, %d damping entries)",
+             on ? "following the frame clock" : "shipped", fixed);
+        logged = true;
+        loggedOn = on;
+    }
+    g_modeTableTs = ts;
+    updateTurnPairs();
 }
 
 // Called from the watcher. At 60 fps every value here is exactly what the game
@@ -6530,6 +6605,10 @@ static void updateModeConstants() {
         *g_modeHalf = ts;
     }
     if (!g_modeTablesOk) {
+        return;
+    }
+    if (g_cfg.variableDt) {
+        updateModeConstantsVariable(on, ts);
         return;
     }
     bool stock = (ts >= 0.499f && ts <= 0.501f);
@@ -7222,6 +7301,10 @@ extern "C" void frameClockOnTick() {
         if (clockActive && g_eng.timeScale) {
             *(volatile float*)g_eng.timeScale = g_frameClock.s30;
         }
+        // the continuous scales follow the clock here, before the tick's
+        // updates read them; the watcher leaves them alone while this runs
+        updateSpeedFix();
+        updateModeConstants();
     }
 
     updateIntegerSkips();
@@ -7778,6 +7861,13 @@ static void installConstPools() {
 // the shadow mode byte, as for the frame phases; without the shadow it stays
 // the time scale alone, which is right in play.
 static float constPoolScale() {
+    if (g_cfg.variableDt) {
+        if (!g_fps60 || g_phaseFixMuted) {
+            return 1.0f;
+        }
+        return g_shadowOn && g_shadowMode && *g_shadowMode == 1 ? g_frameClock.s60
+                                                                : g_frameClock.s30;
+    }
     if (!g_fps60 || g_phaseFixMuted || !g_eng.timeScale) {
         return 1.0f;
     }
@@ -9723,7 +9813,11 @@ static void updateHoistDecay(bool on, float ts) {
 //
 // ts is only ever 1, 1/2 or 1/4, so the exponent is a chain of square roots
 // rather than a call to powf, which matters when this runs for every actor
-// every tick: 0 of them at 30 fps, one at 60, two at 120.
+// every tick: 0 of them at 30 fps, one at 60, two at 120. Under VariableDt ts
+// is the frame clock's, any value: 1/2 and 1/4 keep their roots, anything else
+// takes count 3, a call to the pure-SSE pow helper emitted after the relocated
+// prologue (the world animations' helper, behind a wrapper that keeps every
+// register and lane but xmm3's low one), with ts in the float after the count.
 //
 // The transform is skipped unless 0 < k < 1. Outside that range (1 - k)^ts is
 // either a NaN or a sign flip, and a caller passing k >= 1 means "snap to the
@@ -9770,7 +9864,8 @@ static const uint8_t kTurnOrig[9] = {0x48, 0x83, 0xEC, 0x58,
 static const int kTurnPairs = (int)(sizeof(kTurnPairEntries) / sizeof(kTurnPairEntries[0]));
 static const int kTurnReads = (int)(sizeof(kTurnTableReads) / sizeof(kTurnTableReads[0]));
 static const int kTurnBypasses = (int)(sizeof(kTurnBypass) / sizeof(kTurnBypass[0]));
-static uint8_t* g_turnSqrtCount = nullptr;  // 0 at 30 fps, 1 at 60, 2 at 120
+static uint8_t* g_turnSqrtCount = nullptr;  // 0 at 30 fps, 1 at 60, 2 at 120, 3: powf by ts
+static float* g_turnScale = nullptr;         // ts for count 3, the byte after the count's pad
 static float* g_turnPairs = nullptr;         // {fast, stock} per kTurnPairEntries
 static uint8_t* g_turnPlain = nullptr;       // the relocated prologue: no conversion
 static bool g_turnInstalled = false;         // all of it went in: the hook may convert
@@ -9813,14 +9908,19 @@ static bool installTurnRate(uint8_t*& cur, uint8_t* end, uint8_t* countByte, flo
              1 + kTurnReads + kTurnBypasses);
         return false;
     }
-    if ((size_t)(end - cur) < 128 + 16 + (size_t)kTurnPairs * 8) {
+    // the stub and its relocated prologue (~150 bytes), the pow helper (~600)
+    if ((size_t)(end - cur) < 1024 + 16 + (size_t)kTurnPairs * 8) {
         logf("turn rate: code cave full, not patched");
         return false;
     }
+    // the count's three pad bytes and then ts, both in the caller's header
+    float* scale = (float*)(countByte + 4);
     *one = 1.0f;
     *zero = 0.0f;
     *countByte = 0;
+    *scale = 1.0f;
     g_turnSqrtCount = countByte;
+    g_turnScale = scale;
 
     uint8_t* code = cur;
     size_t n = 0;
@@ -9846,12 +9946,27 @@ static bool installTurnRate(uint8_t*& cur, uint8_t* end, uint8_t* countByte, flo
     code[n++] = 0x0F; code[n++] = 0x2F; code[n++] = 0xE3;                    // comiss xmm4, xmm3
     code[n++] = 0x76;                                                        // jbe done
     size_t fix2 = n; code[n++] = 0;
-    // one square root per halving of the tick
+    // one square root per halving of the tick; any other ts (VariableDt)
+    // raises 1 - k to ts with the helper after the relocated prologue
     code[n++] = 0x80; code[n++] = 0x3D;                                      // cmp byte [cnt],0
     ripDisp(countByte, 1);
     code[n++] = 0x00;
     code[n++] = 0x74;                                                        // je done
     size_t fix3 = n; code[n++] = 0;
+    code[n++] = 0x80; code[n++] = 0x3D;                                      // cmp byte [cnt],3
+    ripDisp(countByte, 1);
+    code[n++] = 0x03;
+    code[n++] = 0x75;                                                        // jne roots
+    size_t fix5 = n; code[n++] = 0;
+    code[n++] = 0x50;                                                        // push rax
+    code[n++] = 0x8B; code[n++] = 0x05;                                      // mov eax,[scale]
+    ripDisp(scale);
+    code[n++] = 0xE8;                                                        // call pow_helper
+    size_t callAt = n; n += 4;
+    code[n++] = 0x58;                                                        // pop rax
+    code[n++] = 0xEB;                                                        // jmp store
+    size_t fix6 = n; code[n++] = 0;
+    code[fix5] = (uint8_t)(n - fix5 - 1);                                    // roots:
     code[n++] = 0xF3; code[n++] = 0x0F; code[n++] = 0x51; code[n++] = 0xDB;  // sqrtss xmm3,xmm3
     code[n++] = 0x80; code[n++] = 0x3D;                                      // cmp byte [cnt],1
     ripDisp(countByte, 1);
@@ -9860,6 +9975,7 @@ static bool installTurnRate(uint8_t*& cur, uint8_t* end, uint8_t* countByte, flo
     size_t fix4 = n; code[n++] = 0;
     code[n++] = 0xF3; code[n++] = 0x0F; code[n++] = 0x51; code[n++] = 0xDB;  // sqrtss xmm3,xmm3
     code[fix4] = (uint8_t)(n - fix4 - 1);                                    // store:
+    code[fix6] = (uint8_t)(n - fix6 - 1);
     code[n++] = 0xF3; code[n++] = 0x0F; code[n++] = 0x10; code[n++] = 0x15;  // movss xmm2,[one]
     ripDisp(one);
     code[n++] = 0xF3; code[n++] = 0x0F; code[n++] = 0x5C; code[n++] = 0xD3;  // subss xmm2, xmm3
@@ -9875,10 +9991,168 @@ static bool installTurnRate(uint8_t*& cur, uint8_t* end, uint8_t* countByte, flo
     int32_t back = (int32_t)((int64_t)(main + kTurnResume) - (int64_t)(code + n + 4));
     memcpy(code + n, &back, 4);
     n += 4;
+    while (n & 15) {
+        code[n++] = 0xCC;
+    }
+    // pow_helper: xmm3.low = xmm3.low ** float_bits(eax), every other register
+    // and lane kept (flags aside). The wrapper moves the value into xmm0 for
+    // the world animations' helper (gen_world_anims.py emit_pow_helper, the
+    // same bytes and constants), which keeps rcx, rdx and xmm1..xmm3 itself.
+    {
+        int32_t d = (int32_t)((int64_t)(code + n) - (int64_t)(code + callAt + 4));
+        memcpy(code + callAt, &d, 4);
+    }
+    auto put = [&](std::initializer_list<uint8_t> b) {
+        for (uint8_t x : b) code[n++] = x;
+    };
+    put({0x50});                                // push rax
+    put({0x48, 0x83, 0xEC, 0x10});              // sub rsp, 0x10
+    put({0xF3, 0x0F, 0x7F, 0x04, 0x24});        // movdqu [rsp], xmm0
+    put({0xF3, 0x0F, 0x10, 0xC3});              // movss xmm0, xmm3
+    put({0xE8, 0x0F, 0x00, 0x00, 0x00});        // call core (past the 15 bytes below)
+    put({0xF3, 0x0F, 0x10, 0xD8});              // movss xmm3, xmm0
+    put({0xF3, 0x0F, 0x6F, 0x04, 0x24});        // movdqu xmm0, [rsp]
+    put({0x48, 0x83, 0xC4, 0x10});              // add rsp, 0x10
+    put({0x58, 0xC3});                          // pop rax; ret
+    // core: xmm0.low = xmm0.low ** float_bits(eax); clobbers rax and flags
+    enum { C_UP24, C_DOWN24, C_C7, C_C5, C_C3, C_C1, C_LN2, C_EXP6, C_EXP5, C_EXP4, C_EXP3,
+           C_EXP2, C_MIN_Y, C_MAX_Y, C_MIN_NORMAL_Y, C_SUBNORMAL_SHIFT, C_COUNT };
+    struct { size_t at; int c; } refs[32];
+    int nrefs = 0;
+    auto cref = [&](std::initializer_list<uint8_t> op, int c) {
+        put(op);
+        refs[nrefs++] = {n, c};
+        n += 4;
+    };
+    auto rip32 = [&](std::initializer_list<uint8_t> op, const void* target) {
+        put(op);
+        ripDisp(target);
+    };
+    auto jcc32 = [&](uint8_t cc) {
+        put({0x0F, (uint8_t)(0x80 | cc)});
+        size_t at = n;
+        n += 4;
+        return at;
+    };
+    auto land32 = [&](size_t at) {
+        int32_t d = (int32_t)(n - (at + 4));
+        memcpy(code + at, &d, 4);
+    };
+    auto imm32 = [&](uint32_t v) {
+        memcpy(code + n, &v, 4);
+        n += 4;
+    };
+    const uint32_t kSplit = 0x3F3504F3;  // sqrt(0.5)
+    rip32({0x0F, 0x2F, 0x05}, zero);            // comiss xmm0, [0.0]
+    size_t unchanged0 = jcc32(6);               // jbe (also unordered)
+    put({0x3D}); imm32(0x3F800000);             // cmp eax, float_bits(1.0)
+    size_t unchanged1 = jcc32(4);               // je
+    put({0x3D}); imm32(0x3F000000);             // cmp eax, float_bits(0.5)
+    size_t quarter = jcc32(5);                  // jne
+    put({0xF3, 0x0F, 0x51, 0xC0, 0xC3});        // sqrtss xmm0, xmm0; ret
+    land32(quarter);
+    put({0x3D}); imm32(0x3E800000);             // cmp eax, float_bits(0.25)
+    size_t general = jcc32(5);                  // jne
+    put({0xF3, 0x0F, 0x51, 0xC0, 0xF3, 0x0F, 0x51, 0xC0});
+    land32(unchanged0);
+    land32(unchanged1);
+    put({0xC3});
+    land32(general);
+    put({0x51, 0x52, 0x48, 0x83, 0xEC, 0x30});  // push rcx; push rdx; sub rsp, 0x30
+    put({0xF3, 0x0F, 0x7F, 0x0C, 0x24});        // movdqu [rsp], xmm1
+    put({0xF3, 0x0F, 0x7F, 0x54, 0x24, 0x10});  // movdqu [rsp+0x10], xmm2
+    put({0xF3, 0x0F, 0x7F, 0x5C, 0x24, 0x20});  // movdqu [rsp+0x20], xmm3
+    put({0x66, 0x0F, 0x6E, 0xD8});              // movd xmm3, eax (s)
+    put({0x66, 0x0F, 0x7E, 0xC1});              // movd ecx, xmm0 (u)
+    put({0x81, 0xF9}); imm32(0x7F800000);       // cmp ecx, +Inf bits
+    size_t infinity = jcc32(3);                 // jae restore
+    put({0x31, 0xD2});                          // xor edx, edx
+    put({0x81, 0xF9}); imm32(0x00800000);       // cmp ecx, min normal bits
+    size_t normal = jcc32(3);                   // jae
+    put({0x0F, 0x28, 0xC8});                    // movaps xmm1, xmm0
+    cref({0xF3, 0x0F, 0x59, 0x0D}, C_UP24);     // mulss xmm1, [2^24]
+    put({0x66, 0x0F, 0x7E, 0xC9});              // movd ecx, xmm1
+    put({0xBA}); imm32((uint32_t)-24);          // mov edx, -24
+    land32(normal);
+    put({0x81, 0xE9}); imm32(kSplit);           // sub ecx, split
+    put({0x89, 0xC8, 0xC1, 0xF9, 0x17, 0x01, 0xCA});  // mov eax, ecx; sar ecx, 23; add edx, ecx
+    put({0x25, 0xFF, 0xFF, 0x7F, 0x00, 0x05}); imm32(kSplit);  // and eax, 7FFFFF; add eax, split
+    put({0x66, 0x0F, 0x6E, 0xC8, 0x0F, 0x28, 0xD1});  // movd xmm1, eax; movaps xmm2, xmm1
+    rip32({0xF3, 0x0F, 0x5C, 0x0D}, one);       // subss xmm1, [1.0]
+    rip32({0xF3, 0x0F, 0x58, 0x15}, one);       // addss xmm2, [1.0]
+    put({0xF3, 0x0F, 0x5E, 0xCA, 0x0F, 0x28, 0xD1});  // divss xmm1, xmm2; movaps xmm2, xmm1
+    put({0xF3, 0x0F, 0x59, 0xD2});              // mulss xmm2, xmm2 (t^2)
+    put({0x66, 0x0F, 0x7E, 0xD9});              // movd ecx, xmm3 (save s)
+    cref({0xF3, 0x0F, 0x10, 0x1D}, C_C7);       // movss xmm3, [c7]
+    for (int c : {C_C5, C_C3, C_C1}) {
+        put({0xF3, 0x0F, 0x59, 0xDA});          // mulss xmm3, xmm2
+        cref({0xF3, 0x0F, 0x58, 0x1D}, c);      // addss xmm3, [c]
+    }
+    put({0xF3, 0x0F, 0x59, 0xD9});              // mulss xmm3, xmm1 (log2(m))
+    put({0xF3, 0x0F, 0x5A, 0xDB, 0xF2, 0x0F, 0x2A, 0xCA});  // cvtss2sd xmm3,xmm3; cvtsi2sd xmm1,edx
+    put({0xF2, 0x0F, 0x58, 0xD9, 0x66, 0x0F, 0x6E, 0xD1});  // addsd xmm3,xmm1; movd xmm2,ecx
+    put({0xF3, 0x0F, 0x5A, 0xD2, 0xF2, 0x0F, 0x59, 0xDA});  // cvtss2sd xmm2,xmm2; mulsd xmm3,xmm2
+    cref({0xF2, 0x0F, 0x5F, 0x1D}, C_MIN_Y);    // maxsd xmm3, [-150.0]
+    cref({0xF2, 0x0F, 0x5D, 0x1D}, C_MAX_Y);    // minsd xmm3, [127.0]
+    put({0x31, 0xD2});                          // xor edx, edx
+    cref({0x66, 0x0F, 0x2F, 0x1D}, C_MIN_NORMAL_Y);  // comisd xmm3, [-126.0]
+    size_t normalResult = jcc32(3);             // jae
+    cref({0xF2, 0x0F, 0x58, 0x1D}, C_SUBNORMAL_SHIFT);  // addsd xmm3, [24.0]
+    put({0xFF, 0xC2});                          // inc edx
+    land32(normalResult);
+    put({0xF2, 0x0F, 0x2D, 0xCB, 0xF2, 0x0F, 0x2A, 0xD1});  // cvtsd2si ecx,xmm3; cvtsi2sd xmm2,ecx
+    put({0xF2, 0x0F, 0x5C, 0xDA, 0xF2, 0x0F, 0x5A, 0xD3});  // subsd xmm3,xmm2; cvtsd2ss xmm2,xmm3
+    cref({0xF3, 0x0F, 0x59, 0x15}, C_LN2);      // mulss xmm2, [ln2] (z)
+    cref({0xF3, 0x0F, 0x10, 0x0D}, C_EXP6);     // movss xmm1, [1/720]
+    for (int c : {C_EXP5, C_EXP4, C_EXP3, C_EXP2}) {
+        put({0xF3, 0x0F, 0x59, 0xCA});          // mulss xmm1, xmm2
+        cref({0xF3, 0x0F, 0x58, 0x0D}, c);      // addss xmm1, [c]
+    }
+    for (int i = 0; i < 2; i++) {
+        put({0xF3, 0x0F, 0x59, 0xCA});          // mulss xmm1, xmm2
+        rip32({0xF3, 0x0F, 0x58, 0x0D}, one);   // addss xmm1, [1.0]
+    }
+    put({0x83, 0xC1, 0x7F, 0xC1, 0xE1, 0x17, 0x66, 0x0F, 0x6E, 0xD9});  // 2^int in xmm3
+    put({0xF3, 0x0F, 0x59, 0xCB, 0x85, 0xD2});  // mulss xmm1, xmm3; test edx, edx
+    size_t merge = jcc32(4);                    // jz
+    cref({0xF3, 0x0F, 0x59, 0x0D}, C_DOWN24);   // mulss xmm1, [2^-24]
+    land32(merge);
+    put({0xF3, 0x0F, 0x10, 0xC1});              // movss xmm0, xmm1 (low lane)
+    land32(infinity);
+    put({0xF3, 0x0F, 0x6F, 0x0C, 0x24});        // movdqu xmm1, [rsp]
+    put({0xF3, 0x0F, 0x6F, 0x54, 0x24, 0x10});  // movdqu xmm2, [rsp+0x10]
+    put({0xF3, 0x0F, 0x6F, 0x5C, 0x24, 0x20});  // movdqu xmm3, [rsp+0x20]
+    put({0x48, 0x83, 0xC4, 0x30, 0x5A, 0x59, 0xC3});  // add rsp, 0x30; pop rdx; pop rcx; ret
+    {
+        const double ln2 = 0.69314718055994530942;
+        const double floats[] = {16777216.0, 1.0 / 16777216.0, 2.0 / (7 * ln2), 2.0 / (5 * ln2),
+                                 2.0 / (3 * ln2), 2.0 / ln2, ln2, 1.0 / 720, 1.0 / 120,
+                                 1.0 / 24, 1.0 / 6, 0.5};
+        const double doubles[] = {-150.0, 127.0, -126.0, 24.0};
+        size_t at[C_COUNT];
+        for (int c = 0; c < C_MIN_Y; c++) {
+            float f = (float)floats[c];
+            at[c] = n;
+            memcpy(code + n, &f, 4);
+            n += 4;
+        }
+        for (int c = C_MIN_Y; c < C_COUNT; c++) {
+            at[c] = n;
+            memcpy(code + n, &doubles[c - C_MIN_Y], 8);
+            n += 8;
+        }
+        for (int i = 0; i < nrefs; i++) {
+            int32_t d = (int32_t)(at[refs[i].c] - (refs[i].at + 4));
+            memcpy(code + refs[i].at, &d, 4);
+        }
+    }
+    while (n & 15) {
+        code[n++] = 0xCC;
+    }
     FlushInstructionCache(GetCurrentProcess(), code, n);
     // the private pairs, after the stub: {real fast value, stock g} for now,
     // so every retargeted read is exactly the original until updateTurnPairs
-    float* pairs = (float*)(code + ((n + 15) & ~(size_t)15));
+    float* pairs = (float*)(code + n);
     for (int i = 0; i < kTurnPairs; i++) {
         pairs[2 * i] = *(const float*)(main + kTurnPairEntries[i]);
         pairs[2 * i + 1] = *(const float*)(main + kTurnPairEntries[i] + 4);
@@ -9958,6 +10232,24 @@ static void updateTurnRate(bool on, float ts) {
     if (!g_turnSqrtCount || !(g_turnInstalled || g_turnStranded)) {
         return;
     }
+    if (g_cfg.variableDt) {
+        // any ts: the roots where they are exact, the helper between them.
+        // The scale goes in before the count that makes the stub read it.
+        uint8_t count = 0;
+        float scale = 1.0f;
+        if (on && g_turnInstalled && ts < 0.999999f && ts > 0.0f) {
+            scale = ts;
+            count = ts == 0.5f ? 1 : ts == 0.25f ? 2 : 3;
+        }
+        if (g_turnScale && *(volatile float*)g_turnScale != scale) {
+            *(volatile float*)g_turnScale = scale;
+        }
+        if (*g_turnSqrtCount != count) {
+            *(volatile uint8_t*)g_turnSqrtCount = count;
+        }
+        updateTurnPairs();
+        return;
+    }
     uint8_t want = 0;
     if (on && g_turnInstalled) {
         if (ts < 0.3f) {
@@ -10014,9 +10306,10 @@ extern "C" __declspec(dllexport) int OkamiTurnRateSelfTest(const char* mainPath,
         fclose(rep);
         return 1;
     }
-    fprintf(rep, "main %p\ncave %p\nstub %p\nplain %p\npairs %p\ncount %p\none %p\nzero %p\n",
+    fprintf(rep, "main %p\ncave %p\nstub %p\nplain %p\npairs %p\ncount %p\none %p\nzero %p\n"
+            "scale %p\n",
             (void*)m, (void*)cave, (void*)stub, (void*)g_turnPlain, (void*)g_turnPairs,
-            (void*)count, (void*)one, (void*)zero);
+            (void*)count, (void*)one, (void*)zero, (void*)g_turnScale);
     snprintf(path, sizeof(path), "%s\\cave.bin", outDir);
     if (FILE* f = fopen(path, "wb")) {
         fwrite(cave, 1, caveSize, f);
@@ -10039,24 +10332,33 @@ extern "C" __declspec(dllexport) int OkamiTurnRateSelfTest(const char* mainPath,
         fclose(rep);
         return 2;
     }
-    fprintf(f, "state,fps,muted,count");
+    fprintf(f, "state,fps,muted,count,scale");
     for (int i = 0; i < kTurnPairs; i++) {
         fprintf(f, ",fast%d,stock%d,table%d", i, i, i);
     }
     fprintf(f, "\n");
     // the watcher's order: updateSpeedFix (which calls updateTurnRate) first,
     // then updateModeConstants
-    static const struct { const char* name; int fps, muted; } kStates[] = {
-        {"30", 30, 0},        {"60", 60, 0},        {"120", 120, 0},  {"120muted", 120, 1},
-        {"60muted", 60, 1},   {"120again", 120, 0}, {"30again", 30, 0},
+    // then VariableDt: the frame clock's s30 = 30/fps, any rate
+    static const struct { const char* name; int fps, muted, variable; } kStates[] = {
+        {"30", 30, 0, 0},         {"60", 60, 0, 0},         {"120", 120, 0, 0},
+        {"120muted", 120, 1, 0},  {"60muted", 60, 1, 0},    {"120again", 120, 0, 0},
+        {"30again", 30, 0, 0},    {"144", 144, 0, 1},       {"165", 165, 0, 1},
+        {"240", 240, 0, 1},       {"144muted", 144, 1, 1},  {"60v", 60, 0, 1},
+        {"120v", 120, 0, 1},      {"165again", 165, 0, 1},  {"30v", 30, 0, 1},
     };
     for (const auto& s : kStates) {
+        g_cfg.variableDt = s.variable != 0;
+        g_frameClock.s30 = 30.0f / (float)s.fps;
+        g_frameClock.s60 = 60.0f / (float)s.fps;
         g_fps60 = s.fps != 30;
-        g_fpsImmsFast = s.fps == 120;
+        g_fpsImmsFast = !s.variable && s.fps == 120;
         g_speedFixMuted = s.muted;
         updateTurnRate(g_fps60 && !g_speedFixMuted, patchTimeScale());
         updateModeConstants();
-        fprintf(f, "%s,%d,%d,%u", s.name, s.fps, s.muted, (unsigned)*count);
+        uint32_t sc;
+        memcpy(&sc, g_turnScale, 4);
+        fprintf(f, "%s,%d,%d,%u,%08X", s.name, s.fps, s.muted, (unsigned)*count, sc);
         for (int i = 0; i < kTurnPairs; i++) {
             uint32_t a, b, t;
             memcpy(&a, &g_turnPairs[2 * i], 4);
@@ -10066,6 +10368,8 @@ extern "C" __declspec(dllexport) int OkamiTurnRateSelfTest(const char* mainPath,
         }
         fprintf(f, "\n");
     }
+    g_cfg.variableDt = false;
+    g_frameClock = FrameTimeClock{};
     fclose(f);
     fprintf(rep, "PASS\n");
     fclose(rep);
@@ -10296,6 +10600,7 @@ extern "C" __declspec(dllexport) int OkamiInstallFailSelfTest(const char* mainPa
             writeProtected(main + kTurnBypass[i].rva, kTurnBypass[i].orig, 5);
         }
         g_turnSqrtCount = nullptr;
+        g_turnScale = nullptr;
         g_turnPairs = nullptr;
         g_turnPlain = nullptr;
         g_turnInstalled = false;
@@ -10580,8 +10885,95 @@ static void installSpeedFix() {
 // Scale the jog block for 60 fps, or put the stock values back.
 static int g_jogReapplied = 0;
 
+// VariableDt: per tick on the game thread, with ts changing every tick. The
+// block sits in main.dll's .data, so where its pages take a plain store there
+// is no protection change per tick; the wanted values are recomputed only when
+// (scaled, ts) changes; and "overwritten by the game" means the memory no
+// longer holds what was written last, not that ts moved.
+static int g_jogDirectWrite = -1;  // -1 not yet checked
+
+static void applyJogParamsVariable(bool scaled, float ts) {
+    static const int kN = (int)(sizeof(kJogParams) / sizeof(kJogParams[0]));
+    static float want[kN];
+    static int32_t wantFrames = kChargeFramesStock;
+    static bool cached = false, cachedScaled = false;
+    static float cachedTs = 0.0f;
+    if (g_jogDirectWrite < 0) {
+        uint32_t lo = kChargeFramesRva, hi = kChargeFramesRva;
+        for (const auto& p : kJogParams) {
+            lo = p.rva < lo ? p.rva : lo;
+            hi = p.rva > hi ? p.rva : hi;
+        }
+        g_jogDirectWrite = directWritable(g_eng.main + lo, g_eng.main + hi + 4) ? 1 : 0;
+        logf("run speed: jog block %s", g_jogDirectWrite ? "written directly per tick"
+                                                         : "needs a protection change per write");
+    }
+    float last[kN];
+    memcpy(last, want, sizeof(last));
+    int32_t lastFrames = wantFrames;
+    bool hadCache = cached;
+    if (!cached || cachedScaled != scaled || cachedTs != ts) {
+        for (int i = 0; i < kN; i++) {
+            const JogParam& p = kJogParams[i];
+            float w = p.stock;
+            if (scaled) {
+                if (p.tsPower == JOG_BLEND) {
+                    w = 1.0f - powf(1.0f - p.stock, ts);
+                } else {
+                    for (int k = 0; k < p.tsPower; k++) {
+                        w *= ts;
+                    }
+                }
+            }
+            want[i] = w;
+        }
+        wantFrames = scaled ? (int32_t)(kChargeFramesStock / ts + 0.5f) : kChargeFramesStock;
+        cached = true;
+        cachedScaled = scaled;
+        cachedTs = ts;
+    }
+    bool overwritten = false;
+    for (int i = 0; i < kN; i++) {
+        float* addr = (float*)(g_eng.main + kJogParams[i].rva);
+        float cur = *(volatile float*)addr;
+        if (cur == want[i]) {
+            continue;
+        }
+        overwritten |= hadCache && cur != last[i];
+        if (g_jogDirectWrite) {
+            *(volatile float*)addr = want[i];
+        } else {
+            writeProtected(addr, &want[i], sizeof(float));
+        }
+    }
+    int32_t* frames = (int32_t*)(g_eng.main + kChargeFramesRva);
+    int32_t curFrames = *(volatile int32_t*)frames;
+    if (curFrames != wantFrames) {
+        overwritten |= hadCache && curFrames != lastFrames;
+        if (g_jogDirectWrite) {
+            *(volatile int32_t*)frames = wantFrames;
+        } else {
+            writeProtected(frames, &wantFrames, sizeof(wantFrames));
+        }
+    }
+    if (scaled != g_jogParamsScaled) {
+        g_jogParamsScaled = scaled;
+        g_jogReapplied = 0;
+        logf("run speed: jog parameters %s",
+             scaled ? "scaled by the frame clock" : "restored to stock");
+    } else if (overwritten && g_jogReapplied < 8) {
+        g_jogReapplied++;
+        logf("run speed: jog parameters were overwritten by the game, re-applied (%d)",
+             g_jogReapplied);
+    }
+}
+
 static void applyJogParams(bool scaled, float ts) {
     if (!g_cfg.fixRunSpeed || !g_eng.main) {
+        return;
+    }
+    if (g_cfg.variableDt) {
+        applyJogParamsVariable(scaled, ts);
         return;
     }
     bool changed = false;
@@ -14862,8 +15254,10 @@ static DWORD WINAPI watcherThread(LPVOID) {
             if (down && !speedKeyWasDown && (!g_cfg.requireFocus || gameHasFocus())) {
                 LONG muted = InterlockedExchange(&g_speedFixMuted, g_speedFixMuted ? 0 : 1);
                 logf("movement fixes -> %s", muted ? "on" : "off");
-                updateSpeedFix();
-                updateModeConstants();
+                if (!(g_cfg.variableDt && g_fcHooked)) {  // else the tick hook's
+                    updateSpeedFix();
+                    updateModeConstants();
+                }
                 logFixState("movement key");
                 updateOverlay();
                 if (g_cfg.beep) {
@@ -14877,7 +15271,9 @@ static DWORD WINAPI watcherThread(LPVOID) {
             if (down && !jumpKeyWasDown && (!g_cfg.requireFocus || gameHasFocus())) {
                 LONG muted = InterlockedExchange(&g_jumpFixMuted, g_jumpFixMuted ? 0 : 1);
                 logf("jump height fix -> %s", muted ? "on" : "off");
-                updateSpeedFix();
+                if (!(g_cfg.variableDt && g_fcHooked)) {  // else the tick hook's
+                    updateSpeedFix();
+                }
                 logFixState("jump key");
                 updateOverlay();
                 if (g_cfg.beep) {
@@ -15058,8 +15454,11 @@ static DWORD WINAPI watcherThread(LPVOID) {
         applyEngineCap();
         updateIntegerSkips();
         updateDayClock();
-        updateSpeedFix();
-        updateModeConstants();
+        if (!(g_cfg.variableDt && g_fcHooked)) {
+            // under VariableDt the tick hook keeps these, per tick
+            updateSpeedFix();
+            updateModeConstants();
+        }
         updateModeMultipliers();
         updateActionTimers();
         updateInputWindows();
