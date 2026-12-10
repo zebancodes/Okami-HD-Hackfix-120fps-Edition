@@ -584,6 +584,18 @@ def all_sites(img):
             raise ValueError("variable consumer duplicates another family at main+%X" % rva)
         sites[rva] = ("variable_consumers.h", len(raw), raw)
     DETOUR.add("variable_consumers.h")
+    if os.path.exists(os.path.join(SRC, "exact_triggers.h")):
+        from verify_exact_triggers import parse_header as exact_header
+        exact = exact_header()["sites"]
+        print("  %-22s %4d entries (whole relocation windows)"
+              % ("exact_triggers.h", len(exact)))
+        for rva, _stub, raw, _kind in exact:
+            if rva in sites:
+                raise ValueError("exact trigger duplicates another family at main+%X" % rva)
+            sites[rva] = ("exact_triggers.h", len(raw), raw)
+        DETOUR.add("exact_triggers.h")
+    else:
+        print("  missing exact_triggers.h (run tools/gen_exact_triggers.py)")
     detours = detours + [c for c in clocks if c[2] == CLOCKS_TICK]
     return sites, detours, hoist_loads
 

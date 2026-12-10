@@ -72,6 +72,8 @@ static void updateMenuTransitions(uint32_t fc, bool dupFrame);  // M2 menu trans
 static const char* menuTransitionState();
 static void updateWorldAnims(bool dupFrame);  // world animations: each group's per-tick pool data
 static void updateVariableConsumers(uint32_t fc, bool dupFrame);
+static void updateExactTriggers(bool dupFrame);  // exact triggers: the cut step and ACTIVE, per tick
+static const char* exactTriggerState();
 static void updateTaskWaits(uint32_t fc, bool dupFrame);  // task waits: the skip byte, per tick
 static const char* worldAnimState();
 static void updateDayClock(uint32_t fc, bool dupFrame);  // data-only day/night gate
@@ -7431,6 +7433,7 @@ extern "C" void frameClockOnTick() {
     updateMenuTransitions(fc, dupFrame);
     updateWorldAnims(dupFrame);
     updateVariableConsumers(fc, dupFrame);
+    updateExactTriggers(dupFrame);
     updateTaskWaits(fc, dupFrame);
     uint32_t* slots = (uint32_t*)g_fcPage;
     if (!slots) {
@@ -7963,6 +7966,7 @@ extern "C" __declspec(dllexport) int OkamiFixedFrameClockSelfTest(const char* ma
 #include "day_clock_runtime.h"
 #include "brush_watch_runtime.h"
 #include "variable_consumers.h"
+#include "exact_triggers.h"
 
 // Per-tick phase steps at 60 fps
 //
@@ -8272,6 +8276,7 @@ static const NearRequest kNearRequests[] = {
     {"menus", kMenuPoolSize},
     {"world anims", kWorldPoolSize},
     {"variable consumers", kVariableConsumersPoolSize},
+    {"exact triggers", kExactTriggersPoolSize},
     {"task waits", kTaskWaitPoolSize},
     {"draw distance", 4096},
     {"harness", 4096},
@@ -13896,6 +13901,7 @@ static void noteInstallProblems() {
         add(g_cfg.fixMenuTransitions && missingState(menuTransitionState()), "menus");
         add(g_cfg.fixWorldAnims && missingState(worldAnimState()), "world anims");
         add(g_cfg.fixTaskWaits && missingState(taskWaitState()), "task waits");
+        add(missingState(exactTriggerState()), "exact triggers");
         add((g_cfg.drawDistance > 1 || g_cfg.drawKeyVk || g_cfg.sceneControl) &&
                 g_drawDistanceDone != drawDistanceSiteCount(),
             "draw distance");
@@ -14203,6 +14209,7 @@ static void setFrameRate(int next, bool enableVariableDt = false) {
 }
 
 #include "variable_consumers_runtime.h"
+#include "exact_triggers_runtime.h"
 
 // ---------------------------------------------------------------------------
 // Scene control: in-game tests without a player (tools/scene.py)
@@ -15411,6 +15418,7 @@ static DWORD WINAPI watcherThread(LPVOID) {
     tracerInstall();
 #endif
     installVariableConsumers();
+    installExactTriggers();
     nearLogPool("after the installs");
     noteInstallProblems();
     startOverlayWindow();

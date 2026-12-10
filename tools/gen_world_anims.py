@@ -7922,10 +7922,8 @@ MANIFEST = [
     ("objects", "count", 0x52F042, "sub eax, 1",
      (0x52F03B,0x52F045,(0x52F03B,0x52F03E,0x52F040,0x52F042),None),
      "Map script 52EE10: pace the countdown 7A8CB0+C to its event 0x1E0030."),
-    # 1354D0 (from 48C280 every tick): the event script cut sequencer clock
-    ("objects", "lin", 0x135537, "addss xmm0, dword ptr [rip + 0x53c6c9]", (0x671C08, 1.0),
-     "Event script cut sequencer 1354D0 (from 48C280 every tick): nextTime = time + 1.0f "
-     "a tick; scale the step so cutscenes run at stock pace while interpolating smoothly"),
+    # 1354D0's cut sequencer clock (135537) is exact_triggers.h's: it must
+    # land on every integer keyframe, which a scaled literal cannot promise.
     # 13B250 (from 13B130, the event camera 48C280): a keyframed rumble
     ("objects", "count", 0x13B3A7, "add dword ptr [rbp + 0x20], esi", None,
      "Event camera rumble 13B250: pace its pulse accumulator +20 (+= the key's "
