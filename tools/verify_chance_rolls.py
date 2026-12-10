@@ -45,7 +45,7 @@ def main():
     for n in (1, 2, 4):
         for residue in range(n):
             for name, draws, stock_state in scenarios:
-                e = vw.vmt.Emu(patched, vw.pool_data(hdr, img, n))
+                e = vw.vmt.Emu(patched, vw.pool_data(hdr, img, n, fc=residue))
                 vw.zero_pages(e, vw.OBJ, 0x3000)
                 e.set_reg("rdi", vw.OBJ)
                 e.set_reg("r12", 0)

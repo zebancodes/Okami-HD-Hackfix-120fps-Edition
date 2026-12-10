@@ -6,7 +6,7 @@ Four layers, none of which uses the generator's encoders as an oracle:
 1. Bytes. The DLL's own installer (OkamiWorldAnimSelfTest, on a mapped
    main.dll) must produce the pool and the patched bytes that an independent
    relocation of the header gives. Its per-tick update must hold, for every
-   fps / context / key / master / group combination, each group's mask = N-1,
+   fps / context / key / master / group combination, each group's skip bytes,
    s = 1/N, each step slot at K*s, each wind slot at K*s^2 and each blend slot
    at 1 - (1 - K)^(1/N) (by float square roots, blend_ref), with N = fps over
    the stock context's rate while that group is on and 1 otherwise. The
@@ -163,7 +163,7 @@ KIND = {0: "lin", 1: "sq", 2: "src", 3: "dst", 4: "pre", 5: "root", 6: "gatefn",
         29: "blend", 30: "blendr", 31: "srcblend", 32: "immstore", 33: "srcroot", 34: "notyetneg", 35: "notyetb", 36: "dstn",
         37: "callvec", 38: "notyetend", 39: "hold", 40: "callend",
         41: "divn", 42: "notyett", 43: "stockfps", 44: "stockpair",
-        45: "limsq"}
+        45: "limsq", 46: "flipparity"}
 QUAKE_FPS_SITES = {0x364CBE, 0x370026, 0x3703FF, 0x3C1DE8, 0x3C5FE6}
 QUAKE_PAIR_BITS = (0x3F64F95D, 0x3F4CCCCD)
 CALL_KINDS = ("callscale", "callblend", "callgate", "callvec", "callend")
@@ -217,6 +217,9 @@ def parse_header(path=HDR):
                 names=names, intn=const("kWorldIntNOffset"),
                 stride=const("kWorldGroupStride"), zero=const("kWorldZeroOffset"),
                 live_mode=const("kWorldLiveModeOffset") if "kWorldLiveModeOffset" in text else 0x88,
+                live_mode_value=const("kWorldActiveOffset") + const("kWorldGroups"),
+                skip_last=const("kWorldSkipLastOffset"), active=const("kWorldActiveOffset"),
+                period_id=const("kWorldPeriodIdOffset"),
                 code_off=const("kWorldCodeOffset"), pool_size=const("kWorldPoolSize"),
                 pow_helper=const("kWorldPowHelperOffset") if "kWorldPowHelperOffset" in text else None,
                 counter_off=const("kWorldCounterOffset"),
@@ -293,46 +296,82 @@ def slot_value(img, const_rva, kind, n):
 
 def check_modes(path, hdr, img, broken=None):
     problems = []
-    rows = list(csv.DictReader(open(path)))
-    for r in rows:
-        fps, mode, real, master, groups, muted, shadow, hook, complete = (
-            int(r[k]) for k in ("fps", "mode", "real", "master", "groups", "muted", "shadow",
-                                "hook", "complete"))
-        ns = []
-        for g in range(hdr["groups"]):
-            name = hdr["names"][g]
-            n = want_n(fps, mode, master, groups >> g & 1, muted, shadow, hook, complete, name,
-                       real)
-            ns.append(n)
-            smode = mode if name in ("repeat", "objects") and n > 1 else 0
-            got = (int(r["mask%d" % g]), float(r["scale%d" % g]), int(r["mask2_%d" % g]),
-                   int(r["smode%d" % g]), int(r["intn%d" % g]))
-            if got != (n - 1, f32(1.0 / n), (n - 1) << 1, smode, n):
-                problems.append("mode row %s group %s: mask, s, mask2, smode, N %s, want N=%d"
-                                " smode %d" % ([fps, mode, real, master, groups, muted, shadow,
-                                                hook, complete], name, got, n, smode))
-        for rva, const, _slot, kind, g in hdr["literals"]:
-            # --break literal: expect K*s where the family wants K*s^2
-            want = slot_value(img, const, 0 if broken == "literal" else kind, ns[g])
-            got = f32(float(r["slot%X" % rva]))
-            if fbits(got) != fbits(want):
-                problems.append("slot %X at N=%d is %r, want %r" % (rva, ns[g], got, want))
-    return problems, len(rows)
+    # --break literal: expect K*s where the family wants K*s^2.
+    literals = [("slot%X" % rva, g,
+                 {n: slot_value(img, const, 0 if broken == "literal" else kind, n)
+                  for n in (1, 2, 4)})
+                for rva, const, _slot, kind, g in hdr["literals"]]
+    rows = 0
+    with open(path, newline="") as f:
+        for r in csv.DictReader(f):
+            rows += 1
+            control = tuple(int(r[k]) for k in (
+                "fps", "mode", "real", "master", "groups", "muted", "shadow", "hook", "complete"))
+            fps, mode, real, master, groups, muted, shadow, hook, complete = control
+            fc, timer_mask = int(r["fc"]), fps // 30 - 1
+            if int(r["timerMask"]) != timer_mask:
+                problems.append("mode row %s: wrong logical timer mask" % (control,))
+            ns = []
+            for g, name in enumerate(hdr["names"]):
+                n = want_n(fps, mode, master, groups >> g & 1, muted, shadow, hook, complete,
+                           name, real)
+                ns.append(n)
+                smode = mode if name in ("repeat", "objects") and n > 1 else 0
+                got = tuple(int(r[field % g]) for field in (
+                    "skip%d", "skip2_%d", "last%d", "timer%d", "active%d", "period%d",
+                    "smode%d", "intn%d"))
+                want = fixed_cadence(n, fc, timer_mask=timer_mask) + (smode, n)
+                if got != want or float(r["scale%d" % g]) != f32(1.0 / n):
+                    problems.append("mode row %s group %s at fc=%d: cadence, smode and N %s, want %s"
+                                    % (control, name, fc, got, want))
+            for field, g, values in literals:
+                want = values[ns[g]]
+                got = f32(float(r[field]))
+                if fbits(got) != fbits(want):
+                    problems.append("%s at N=%d is %r, want %r" % (field, ns[g], got, want))
+    return problems, rows
 
 
-def pool_data(hdr, img, n, broken=None, smode=2):
+def fixed_cadence(n, fc, broken=None, timer_mask=None):
+    mask = n - 1
+    timer_mask = mask if timer_mask is None else timer_mask
+    return (bool(fc & mask) and broken != "gate",
+            bool(fc & (mask << 1)) and broken != "mask2",
+            bool((fc + 1) & mask) and broken != "gate",
+            n > 1 and bool(fc & timer_mask) and broken != "gate",
+            n > 1, ((fc & ~mask) + 1) & 0xFFFFFFFF)
+
+
+def write_fixed_cadence(pool, hdr, n, fc, broken=None):
+    skip, skip2, last, timer, active, pid = fixed_cadence(n, fc, broken)
+    for g in range(hdr["groups"]):
+        off = hdr["stride"] * g
+        pool[off] = skip
+        pool[off + 1] = skip2
+        pool[off + 3] = timer
+        pool[hdr["skip_last"] + g] = last
+        pool[hdr["active"] + g] = active
+        struct.pack_into("<I", pool, hdr["period_id"] + 4 * g, pid)
+
+
+def set_world_tick(emu, fc, hdr=None, n=None):
+    emu.mu.mem_write(BASE + FC, struct.pack("<I", fc))
+    if n is not None:
+        header = emu.mu.mem_read(POOL, hdr["counter_off"])
+        write_fixed_cadence(header, hdr, n, fc)
+        emu.mu.mem_write(POOL, bytes(header))
+
+
+def pool_data(hdr, img, n, broken=None, smode=2, fc=0):
     """The pool at N for every group (as the runtime leaves it); smode is the
     stock context's mode the repeat/objects groups hold at N > 1."""
     pool = relocated_pool(hdr, BASE, POOL)
-    struct.pack_into("<Q", pool, hdr["live_mode"], POOL + hdr["live_mode"] + 8)
+    struct.pack_into("<Q", pool, hdr["live_mode"], POOL + hdr["live_mode_value"])
     s = f32(1.0 / n)
+    write_fixed_cadence(pool, hdr, n, fc, broken)
     for g in range(hdr["groups"]):
-        pool[hdr["stride"] * g] = (n - 1) if broken != "gate" else 0
-        pool[hdr["stride"] * g + 1] = ((n - 1) << 1) if broken != "mask2" else 0
         sm = smode if n > 1 and hdr["names"][g] in ("repeat", "objects") else 0
         pool[hdr["stride"] * g + 2] = (3 - sm if sm and broken == "smode" else sm)
-        # notyett: the timer families' mask while the group is on (as they run)
-        pool[hdr["stride"] * g + 3] = (n - 1) if broken != "gate" else 0
         struct.pack_into("<I", pool, hdr["intn"] + 4 * g, n if broken != "intn" else 1)
         struct.pack_into("<f", pool, hdr["stride"] * g + 4, s if broken != "scale" else 1.0)
     struct.pack_into("<f", pool, hdr["zero"], 0.0 if broken != "root" else 1e30)
@@ -395,7 +434,7 @@ def pe_import_names():
             for entry in pe.DIRECTORY_ENTRY_IMPORT for imp in entry.imports if imp.name}
 
 
-def check_windows(img, patched_img, pool_for, hdr, rnd, states, only_window=None):
+def check_windows(img, patched_img, pool_for, hdr, rnd, states, only_window=None, broken=None):
     selected_windows = ({only_window} if isinstance(only_window, int) else
                         set(only_window) if only_window is not None else None)
     md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
@@ -532,6 +571,7 @@ def check_windows(img, patched_img, pool_for, hdr, rnd, states, only_window=None
                               for fs, fk, _t in sites if KIND[fk] == "hold" and k % 2}
                 if selected_windows is not None and lo not in selected_windows:
                     continue
+                write_fixed_cadence(pool, hdr, n, fc, broken)
                 stock = (fc & (n - 1)) == 0
                 results = []
                 for variant in ("orig", "patched"):
@@ -544,7 +584,7 @@ def check_windows(img, patched_img, pool_for, hdr, rnd, states, only_window=None
                     emu.mu.mem_write(BASE + MODE, bytes([real]))
                     if any(KIND[kk] == "stockfps" for _s, kk, _t in sites):
                         # Enabled at 60/120: original FPS=60, paced count=30 Hz.
-                        # Mask zero must also retain 60 for the family-off case.
+                        # The inactive group must also retain 60.
                         emu.mu.mem_write(BASE + 0xB6AC44, bytes([60 if n > 1 or k & 1 else 30]))
                     if any(KIND[kk] == "stockpair" for _s, kk, _t in sites):
                         # Both the shipped table and a runtime-rooted fast slot.
@@ -552,10 +592,10 @@ def check_windows(img, patched_img, pool_for, hdr, rnd, states, only_window=None
                         fast = fbits(f32(0.800000011920929 ** 0.25)) if k & 8 else QUAKE_PAIR_BITS[0]
                         emu.mu.mem_write(BASE + 0x7A81E8, struct.pack("<II", fast, QUAKE_PAIR_BITS[1]))
                         if variant == "patched":
-                            ptr = POOL + hdr["live_mode"] + 8
+                            ptr = POOL + hdr["live_mode_value"]
                             emu.mu.mem_write(ptr, bytes([live_mode]))
                             if n == 1:
-                                # Unusable pointer: mask zero must bypass the read.
+                                # An inactive group must bypass the unusable pointer.
                                 emu.mu.mem_write(POOL + hdr["live_mode"], struct.pack("<Q", 0xFFFFFFFFFFFFFFFF))
                     for obj, case, header in motion.values():
                         write_motion(emu, obj, case, header)
@@ -1055,7 +1095,7 @@ def run_sky(img, hdr, n, residue, case, ticks):
     fc = 0x1000 + residue
     out = []
     for _ in range(ticks):
-        emu.mu.mem_write(BASE + FC, struct.pack("<I", fc))
+        set_world_tick(emu, fc, hdr, n)
         emu.call(0x35D5B0, O)
         out.append(tuple(emu.rf(M + 0x800 * i + off) for i in range(mats) for off in (0x60, 0x64)))
         fc += 1
@@ -1076,6 +1116,7 @@ def f6_emu(img, hdr, n, smode, real):
         for rva, b in patched_bytes(hdr, BASE, POOL):
             im[rva:rva + len(b)] = b
         emu = vmt.Emu(im, pool_data(hdr, img, n, None, smode))
+    emu.world_cadence = (hdr, n)
     emu.mu.mem_write(BASE + MODE, bytes([real]))
     zero_pages(emu, OBJ, 0x4000)
     return emu
@@ -1083,12 +1124,163 @@ def f6_emu(img, hdr, n, smode, real):
 
 def f6_run(emu, lo, hi, fc):
     """Run main+[lo, hi) from lo with the frame counter at fc; the exit rva."""
-    emu.mu.mem_write(BASE + FC, struct.pack("<I", fc))
+    set_world_tick(emu, fc, *getattr(emu, "world_cadence", ()))
     emu.set_reg("rsp", vmt.STACK_TOP - 0x1000)
     emu.stop_outside = (BASE + lo, BASE + hi)
     emu.exit = None
     emu.mu.emu_start(BASE + lo, 0, count=400)
     return emu.exit - BASE
+
+
+def check_variable_pulses(path, img, hdr):
+    """Drive real detours with the per-tick pool captured from frameClockOnTick."""
+    im, pool = image_for(img, hdr, 1)
+    emu = vmt.Emu(im, pool)
+    zero_pages(emu, OBJ, 0x4000)
+    ends = {lo: lo + size for lo, _stub, _orig, size in hdr["windows"]}
+    count_slot = next(counter for site, _, _, _, _, counter, *_ in hdr["sites"]
+                      if site == 0x20786F)
+    count_addr = POOL + hdr["counter_off"] + hdr["counter_stride"] * count_slot
+    emu.traps[BASE + 0x13A7D0] = lambda e: e.set_reg("rax", 1)
+    emu.wf(BASE + 0x6775E4, 0.25)  # the zfirst multiplier
+    emu.mu.mem_write(BASE + 0xB6AC44, b"\x3c")
+    emu.mu.mem_write(BASE + 0x7A81E8, struct.pack("<ff", 0.9, 0.7))
+
+    metadata = struct.Struct("<6I")
+    record_len = metadata.size + hdr["counter_off"]
+    with open(path, "rb") as f:
+        data = f.read()
+    assert len(data) == 128 * record_len, "missing pulse samples"
+    problems, checks = [], 0
+    prev_fc, elapsed = None, 0
+    residual = [0, 0]
+    virtual = [0, 0]
+    scale = [1.0, 1.0]
+    saved_hold_id, saved_hold_cf = 0, 0
+    seen, allowed, passes = 0, 0, 0
+    for t, offset in enumerate(range(0, len(data), record_len)):
+        fc, dt, mode, real, muted, timer_muted = metadata.unpack_from(data, offset)
+        dup = fc == prev_fc
+        elapsed += dt
+        pulse = [False, False]
+        if not dup:
+            for i, hz in enumerate((30, 60)):
+                step = min(max(elapsed, 1000) * hz, 1000000)
+                scale[i] = f32(hz / 144 if t == 0 else step / 1000000)
+                emitted, residual[i] = divmod(residual[i] + step, 1000000)
+                pulse[i] = bool(emitted) or t == 0
+                virtual[i] += pulse[i]
+                if t == 0:
+                    residual[i] = 0
+            elapsed = 0
+        header = bytearray(data[offset + metadata.size:offset + record_len])
+        struct.pack_into("<Q", header, hdr["live_mode"], POOL + hdr["live_mode_value"])
+        header[hdr["live_mode_value"]] = mode
+        emu.mu.mem_write(POOL, bytes(header))
+        emu.mu.mem_write(BASE + MODE, bytes([real]))
+        emu.mu.mem_write(BASE + 0xB6AC44, b"\x3c")
+
+        def expect(label, got, want):
+            nonlocal checks
+            checks += 1
+            if got != want:
+                problems.append("pulse tick %d (fc %X) %s: got %s, want %s"
+                                % (t, fc, label, got, want))
+
+        def run(lo, hi=None):
+            return f6_run(emu, lo, ends[lo] if hi is None else hi, fc)
+
+        context = int(mode == 1)
+        paced, paced_mode = not muted, not muted and real == 1
+        stock = not paced or pulse[context]
+        timer = not paced or timer_muted or pulse[0]
+        flip = not paced_mode or pulse[0]
+        for g, name in enumerate(hdr["names"]):
+            is_mode = name in ("mode", "flag")
+            active = paced_mode if is_mode else paced
+            i = 1 if is_mode else context
+            skip = active and not pulse[i]
+            off = hdr["stride"] * g
+            got = (*header[off:off + 4], header[hdr["skip_last"] + g], header[hdr["active"] + g],
+                   struct.unpack_from("<I", header, hdr["period_id"] + 4 * g)[0],
+                   struct.unpack_from("<I", header, hdr["intn"] + 4 * g)[0],
+                   struct.unpack_from("<f", header, off + 4)[0])
+            want = (skip, active and not pulse[0],
+                    mode if active and name in ("objects", "repeat") else 0,
+                    active and not (timer_muted or pulse[0]), skip, active,
+                    (virtual[i] if active else fc) + 1, 1, scale[i] if active else 1.0)
+            expect(name + " runtime slots", got, want)
+
+        emu.set_reg("rbx", OBJ)
+        for _ in range(2):  # two objects share the per-site counters
+            emu.mu.mem_write(OBJ + 0x1112, b"\0\0")
+            run(0x20786F)
+            expect("count", bytes(emu.mu.mem_read(OBJ + 0x1112, 2)), bytes([stock, 0]))
+        passes += 2
+        seen += not dup
+        allowed += stock and not dup
+        expect("count bookkeeping", struct.unpack("<4I", emu.mu.mem_read(count_addr, 16)),
+               (seen, allowed, fc, passes))
+
+        emu.wf(OBJ + 0x190, 0.5)
+        emu.set_xmm_low(0, 4.0)
+        run(0x190EB9)
+        expect("countlast", emu.xmm_low(0), 2.0 if stock else 4.0)
+
+        for parity in (0, 1):
+            emu.set_reg("rcx", OBJ)
+            emu.set_reg("r10", OBJ + 0x2000)
+            emu.mu.mem_write(OBJ + 0x2F, bytes([parity]))
+            emu.mu.mem_write(OBJ + 0x2086, b"\0")
+            run(0x1B2AA7, 0x1B2ACA)
+            expect("count2 parity %d" % parity, emu.mu.mem_read(OBJ + 0x2086, 1)[0],
+                   flip if paced_mode else real != 1 or (fc & 1) == parity)
+
+        emu.set_reg("r13", OBJ + 0x200)
+        emu.mu.mem_write(OBJ + 0x187, b"\0")
+        expect("notyet", run(0x13F670, 0x13F679), 0x13F6C4 if stock else 0x13F679)
+        emu.set_reg("rcx", 0)
+        expect("notyett", run(0x62F8B2), 0x62F8B7 if timer else 0x62F8E9)
+        emu.set_reg("rax", 10)
+        run(0x13F679)
+        expect("smode", emu.reg("rax") & 0xFF, 10 - (mode if paced else real) if stock else 10)
+
+        if t:  # miss the first pulse, so the first held tick needs a fresh compare
+            hold_id = (virtual[context] if paced else fc) + 1
+            cmp_cf = int(t % 2 == 0)
+            emu.set_xmm_low(0, 1.0)
+            emu.set_xmm_low(1, 0.0 if cmp_cf else 2.0)
+            run(0x5EC245)
+            expect("hold flags", emu.reg("eflags") & CF,
+                   saved_hold_cf if not stock and saved_hold_id == hold_id else cmp_cf)
+            if stock:
+                saved_hold_id, saved_hold_cf = hold_id, cmp_cf
+
+        rsp = vmt.STACK_TOP - 0x1000
+        emu.mu.mem_write(rsp, struct.pack("<Q", vmt.SENTINEL))
+        expect("gatefn", run(0x30EB40),
+               ends[0x30EB40] if stock else vmt.SENTINEL - BASE)
+        run(0x3F2635, 0x3F263A)
+        expect("callgate", emu.reg("rax"), int(stock))
+
+        emu.set_xmm_low(0, 2.0)
+        run(0x194695)
+        expect("zfirst", emu.xmm_low(0), 0.5 if stock else 0.0)
+        emu.wf(OBJ + 0x170, 0.25)
+        run(0x192974)
+        expect("zlast", emu.xmm_low(0), 0.25 if stock else 0.0)
+        run(0x4B1FE2)
+        expect("stockfps", emu.reg("rcx"), 30 if paced else 60)
+        emu.set_reg("rdx", BASE)
+        emu.set_reg("rcx", real - 1)
+        run(0x364CB5)
+        expect("stockpair", fbits(emu.xmm_low(0)),
+               QUAKE_PAIR_BITS[mode - 1] if paced else fbits(0.9 if real == 1 else 0.7))
+        emu.wf(OBJ + 0x19C, 0.25)
+        run(0x19525E)
+        expect("floor1", emu.rf(OBJ + 0x19C), 1.0 if paced else 0.25)
+        prev_fc = fc
+    return problems, checks
 
 
 def repeat_fires(img, hdr, n, smode, real, ticks, fc0):
@@ -1232,7 +1424,7 @@ def flag_emu(img, hdr, n, real):
 def call_fn(emu, fn, regs, stack=(), fc=0x4000):
     """Call main+fn with the registers set and the stack arguments from
     [rsp + 0x28] on; run to its return."""
-    emu.mu.mem_write(BASE + FC, struct.pack("<I", fc))
+    set_world_tick(emu, fc, *emu.world_cadence)
     rsp = vmt.STACK_TOP - 0x2000
     emu.mu.mem_write(rsp, struct.pack("<Q", vmt.SENTINEL))
     for k, v in enumerate(stack):
@@ -1422,7 +1614,7 @@ def run_bob(img, hdr, n, residue, talk_ticks, quiet_ticks, length):
     for t in range((talk_ticks + quiet_ticks) * (n or 1)):
         talking = t < talk_ticks * (n or 1)
         emu.mu.mem_write(H + 0x11FC, struct.pack("<I", 0x80000000 if talking else 0))
-        emu.mu.mem_write(BASE + FC, struct.pack("<I", fc))
+        set_world_tick(emu, fc, hdr, n)
         emu.call(0x3043C0, H)
         out.append((emu.rf(H + 0x12F0), emu.rf(H + 0x12EC)))
         fc += 1
@@ -1636,7 +1828,7 @@ def run_particle(img, hdr, n, residue, pe_imports, ticks):
     fc = 0x1000 + residue
     out = []
     for _ in range(ticks):
-        emu.mu.mem_write(BASE + FC, struct.pack("<I", fc))
+        set_world_tick(emu, fc, hdr, n)
         emu.call(0x1928F0, P)
         fc += 1
         if dead:
@@ -1736,6 +1928,7 @@ def run_piece(img, hdr, n, residue, pe_imports, ticks):
     piece in rsi and 20CFD0 answering the joint. [(pos, vel)] after each tick."""
     im, pool = image_for(img, hdr, n)
     emu = vmt.Emu(im, pool)
+    emu.world_cadence = (hdr, n)
     zero_pages(emu, OBJ, 0x8000)
     bind_imports(emu, pe_imports)
     enemy, piece, joint, where = OBJ, OBJ + 0x2000, OBJ + 0x3000, OBJ + 0x3100
@@ -1837,7 +2030,7 @@ def run_turn(img, hdr, n, residue, fn, limit, start, target, ticks, pe_imports):
     fc = 0x1000 + residue
     out = []
     for _ in range(ticks):
-        emu.mu.mem_write(BASE + FC, struct.pack("<I", fc))
+        set_world_tick(emu, fc, hdr, n)
         emu.set_xmm_low(1, target)                    # 20E290's angle
         emu.set_xmm_low(2, limit)
         emu.set_reg("rdx", TGT)                       # 20E210's point
@@ -1935,7 +2128,7 @@ def divisor_blend_ref(divisor, n):
     return f32(1.0 / coefficient) if coefficient else float("inf")
 
 
-def check_calls(img, patched_img, pool_for, hdr, rnd, states, only_call=None):
+def check_calls(img, patched_img, pool_for, hdr, rnd, states, only_call=None, broken=None):
     """Every retargeted call, run from its call instruction to its target's
     entry, the patched image against the original: the same registers (xmm4
     and xmm5 aside for a blend: volatile, no argument of 2DA570, its scratch;
@@ -1952,13 +2145,13 @@ def check_calls(img, patched_img, pool_for, hdr, rnd, states, only_call=None):
             continue
         kname = kinds.get(rva)
         if kname == "callgate":
-            gp, gr = check_gate_call(img, patched_img, pool_for, rva, target, rnd, states)
+            gp, gr = check_gate_call(img, patched_img, pool_for, hdr, rva, target, rnd, states, broken)
             problems += gp
             runs += gr
             continue
         if kname == "callend":
-            ep, er = check_end_call(img, patched_img, pool_for, pools, rva, target,
-                                    temps[rva], rnd, states)
+            ep, er = check_end_call(img, patched_img, pool_for, pools, hdr, rva, target,
+                                    temps[rva], rnd, states, broken)
             problems += ep
             runs += er
             continue
@@ -2043,7 +2236,7 @@ def check_calls(img, patched_img, pool_for, hdr, rnd, states, only_call=None):
     return problems, runs
 
 
-def check_end_call(img, patched_img, pool_for, pools, rva, target, objreg, rnd, states):
+def check_end_call(img, patched_img, pool_for, pools, hdr, rva, target, objreg, rnd, states, broken):
     """A callend (a draw's call on the ended side of a motion advance), run
     from its call instruction: the original reaches the generator. The
     patched stub reaches it too, with the same registers (the flags aside:
@@ -2066,6 +2259,7 @@ def check_end_call(img, patched_img, pool_for, pools, rva, target, objreg, rnd, 
             header = (0x300000000 + rnd.randrange(0, 1 << 32)) & ~7
             fc = rnd.getrandbits(20) * 4 + (k % 4)
             stock = (fc & (n - 1)) == 0
+            write_fixed_cadence(pools[n], hdr, n, fc, broken)
             results = []
             for variant in ("orig", "patched"):
                 emu = vmt.Emu(img if variant == "orig" else patched_img,
@@ -2221,7 +2415,7 @@ VOID_GATE_CALLS = {0x626404: 0x623540, 0x376136: 0x44E470, 0x48762A: 0x44E3C0,
                    0x2C1847: 0x2C9A70}
 
 
-def check_gate_call(img, patched_img, pool_for, rva, target, rnd, states):
+def check_gate_call(img, patched_img, pool_for, hdr, rva, target, rnd, states, broken):
     """A callgate: on a stock tick (fc & (N-1) == 0) the patched call reaches
     its target exactly as the original does (flags aside, dead at a call);
     on the others it returns to the caller at once with rax = 0 and the rest
@@ -2238,6 +2432,7 @@ def check_gate_call(img, patched_img, pool_for, rva, target, rnd, states):
             st = vmt.random_state(rnd)
             fc = rnd.getrandbits(20) * 4 + (k % 4)
             stock = (fc & (n - 1)) == 0
+            write_fixed_cadence(pool, hdr, n, fc, broken)
             results = []
             for variant in ("orig", "patched"):
                 emu = vmt.Emu(img if variant == "orig" else patched_img,
@@ -2541,6 +2736,10 @@ def main():
         print("1. install: pool, %d jumps, %d retargets, %d calls and %d control combinations "
               "checked" % (len(hdr["windows"]), len(hdr["literals"]), len(hdr["calls"]), nmodes))
         print("   " + "\n   ".join(ln for ln in report.splitlines()[2:-1]))
+        pulse_problems, pulse_checks = check_variable_pulses(os.path.join(work, "pulses.bin"), img, hdr)
+        problems += pulse_problems
+        print("   variable cadence: %d checks on 128 ticks, %d problems" %
+              (pulse_checks, len(pulse_problems)))
 
     # 2. every window against the original with only the documented change
     rnd = random.Random(args.seed)
@@ -2553,7 +2752,7 @@ def main():
     wprob, wruns = check_windows(img, im,
                                  lambda n, sm=2: pool_data(hdr, img, n, broken_pool, sm), hdr,
                                  rnd, args.states, args.only_window if args.only_window else
-                                 ([] if args.only_call else None))
+                                 ([] if args.only_call else None), broken_pool)
     problems += wprob
     print("2. windows: %d runs (%d windows x N=1,2,4 x %d states), %d problems"
           % (wruns, len(set(args.only_window)) if args.only_window else
@@ -2566,7 +2765,7 @@ def main():
             imc[rva:rva + len(b)] = b
         cprob, cruns = check_calls(img, imc,
                                   lambda n, sm=2: pool_data(hdr, img, n, broken_pool, sm),
-                                  hdr, rnd, args.states, set(args.only_call))
+                                  hdr, rnd, args.states, set(args.only_call), broken_pool)
         problems += cprob
         print("   calls: %d runs (%d calls x N=1,2,4 x %d states), %d problems" %
               (cruns, len(set(args.only_call)), args.states, len(cprob)))
@@ -2589,7 +2788,7 @@ def main():
     for rva, b in patched_bytes(hdr, BASE, POOL):
         imc[rva:rva + len(b)] = b
     cprob, cruns = check_calls(img, imc, lambda n, sm=2: pool_data(hdr, img, n, broken_pool, sm),
-                               hdr, rnd, max(4, args.states // 4))
+                               hdr, rnd, max(4, args.states // 4), broken=broken_pool)
     problems += cprob
     print("   calls: %d runs (%d calls x N=1,2,4 x %d states), %d problems"
           % (cruns, len(hdr["calls"]), max(4, args.states // 4), len(cprob)))

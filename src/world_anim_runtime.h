@@ -12,13 +12,15 @@
 // objects, mode, repeat, actor: the enemies' own clocks and speed-paced steps,
 // menu: list scrolls, steer: the turn steps, flag: the 60 fps flag's lengths,
 // skip: the skip prompt's window):
-//   [g*8]     the stock-tick mask, 0/1/3, as F1: the gated functions and the
-//             counters run only on ticks with (frameCounter & mask) == 0;
-//   [g*8+1]   the mask shifted left once (count2: a step the port already
-//             runs on ticks of one parity);
+//   [g*8]     skip the group's stock tick if 1, run if 0;
+//   [g*8+1]   skip the count2 flipbook step;
 //   [g*8+2]   the stock context's mode byte, 2 or 1 (smode), 0 at the stock rate;
+//   [g*8+3]   skip the timer's end test on the ticks its decrement skips;
 //   [g*8+4]   s, the share of a stock tick one tick is worth (1/N at a fixed rate);
+//   [kWorldSkipLastOffset + g]   skip a last-tick step;
+//   [kWorldActiveOffset + g]     the group is paced;
 //   [kWorldIntNOffset + 4g]   N as a dword (imuln);
+//   [kWorldPeriodIdOffset + 4g]  stock period ID for held comparisons;
 //   [kWorldLiveModeOffset]   pointer to the live shadow mode for quake retention;
 //   the literal slots   K*s for a step, K*s^2 for the wind push, 1 - (1 - K)^s
 //             for an approach's factor (blend).
@@ -29,7 +31,7 @@
 // 1; its N is fps / 60 while that byte reads 1. The flag group's too: its
 // lengths are the port's `n << flag`, and the flag is 1 exactly when the mode
 // byte is. At N = 1 (30 fps, F9, the
-// phase key muted, the group off in the ini, Passthrough) mask 0, s = 1 and
+// phase key muted, the group off in the ini, Passthrough) skip 0, s = 1 and
 // the slots hold the shipped constants, so every stub is the original code.
 //
 // The steer group has no windows: each turn step's call (of 2DDF90, 2DA570 or
@@ -41,8 +43,7 @@
 // gate and counter counts {ticks, counted, last tick, passes} as F1 does. The
 // watcher turns them into a `world anims:` log line per status interval: how
 // many sky layers, swinging bones, talking heads, mood spawners, particles
-// and emitters ran per tick, and whether every counter counted on exactly
-// 1/N of the ticks it ran on.
+// and emitters ran per tick, and whether counters followed their stock cadence.
 #include "world_anims.h"
 
 static constexpr int kWaWindows = (int)(sizeof(kWorldWindows) / sizeof(kWorldWindows[0]));
@@ -56,9 +57,11 @@ static uint8_t* g_waPool = nullptr;
 static bool g_waReady = false;
 static int g_waKept = 0;
 static volatile LONG g_waN[kWorldGroups] = {};      // ticks per stock tick the pool holds now
-static float g_waS[kWorldGroups] = {};             // last scale applied by the variable-rate path
+static float g_waS[kWorldGroups] = {};             // last scale written to the pool
 static volatile LONG g_waSmode[kWorldGroups] = {};  // the stock mode the pool holds (smode)
-static volatile LONG g_waChanges[kWorldGroups] = {};  // every change of a group's N
+static volatile LONG g_waStockHz[kWorldGroups] = {};  // variable cadence, 0 while inactive
+static volatile LONG g_waChanges[kWorldGroups] = {};  // changes of N or stock context
+alignas(8) static volatile LONG64 g_waPulseCounts = 0;  // paired 30 and 60 Hz counts for the watcher
 static constexpr int kWaGroupObjects = 7, kWaGroupMode = 8, kWaGroupRepeat = 9, kWaGroupActor = 10;
 static constexpr int kWaGroupMenu = 11, kWaGroupSteer = 12, kWaGroupFlag = 13;
 static constexpr int kWaGroupSkip = 14, kWaGroupPlayer = 15;
@@ -71,7 +74,7 @@ enum WaKind : uint8_t { WA_LIN, WA_SQ, WA_SRC, WA_DST, WA_PRE, WA_ROOT, WA_GATEF
                         WA_CALLBLEND, WA_MULFLAG, WA_CALLGATE, WA_MULSTORE, WA_BLEND,
                         WA_BLENDR, WA_SRCBLEND, WA_IMMSTORE, WA_SRCROOT, WA_NOTYETNEG,
                         WA_NOTYETB, WA_DSTN, WA_CALLVEC, WA_NOTYETEND, WA_HOLD, WA_CALLEND, WA_DIVN, WA_NOTYETT,
-                        WA_STOCKFPS, WA_STOCKPAIR, WA_LIMSQ };
+                        WA_STOCKFPS, WA_STOCKPAIR, WA_LIMSQ, WA_FLIPPARITY };
 
 // A blend literal's slot: 1 - (1 - k)^(1/n) for 0 < k < 1, the root taken by one
 // sqrtf per halving as the `root` stubs take it (n = 2, 4), so the verifier's
@@ -128,8 +131,6 @@ static bool worldGroupEnabled(int g) {
 static void worldAnimsApply(int g, unsigned n, unsigned smode = 0) {
     volatile uint8_t* p = g_waPool;
     float s = 1.0f / (float)n;
-    p[kWorldGroupStride * g] = (uint8_t)(n - 1);
-    p[kWorldGroupStride * g + 1] = (uint8_t)((n - 1) << 1);
     p[kWorldGroupStride * g + 2] = (uint8_t)(n > 1 ? smode : 0);
     *(volatile uint32_t*)(p + kWorldIntNOffset + 4 * g) = n;
     *(volatile float*)(p + kWorldGroupStride * g + 4) = s;
@@ -140,21 +141,17 @@ static void worldAnimsApply(int g, unsigned n, unsigned smode = 0) {
                   waBlendLiteral(k, n) : k * s * s;
         *(volatile float*)(p + l.slot) = v;
     }
+    g_waS[g] = s;
     InterlockedExchange(&g_waN[g], (LONG)n);
     InterlockedExchange(&g_waSmode[g], (LONG)(n > 1 ? smode : 0));
     InterlockedIncrement(&g_waChanges[g]);
 }
 
 static void worldAnimsApplyVariable(int g, float s, unsigned smode) {
-    smode = s < 0.999999f ? smode : 0;
-    if (s == g_waS[g] && smode == (unsigned)g_waSmode[g]) return;
+    if (s == g_waS[g] && g_waN[g] == 1 && smode == (unsigned)g_waSmode[g]) return;
 
     volatile uint8_t* p = g_waPool;
-    // The cadence and timer masks stay zero for variable-rate ticks for now.
-    p[kWorldGroupStride * g] = 0;
-    p[kWorldGroupStride * g + 1] = 0;
     p[kWorldGroupStride * g + 2] = (uint8_t)smode;
-    p[kWorldGroupStride * g + 3] = 0;
     *(volatile uint32_t*)(p + kWorldIntNOffset + 4 * g) = 1;
     *(volatile float*)(p + kWorldGroupStride * g + 4) = s;
     for (const auto& l : kWorldLiterals) {
@@ -170,39 +167,23 @@ static void worldAnimsApplyVariable(int g, float s, unsigned smode) {
     if (priorN != 1 || priorSmode != (LONG)smode) InterlockedIncrement(&g_waChanges[g]);
 }
 
-// N for this tick and group: fps over the stock context's rate while it is on.
-// The mode group's is fps / 60 while the real mode byte reads 1, as the patch
-// keeps it: its sites are the port's "step x mode", right at 60.
-static unsigned worldAnimsN(int g) {
+// Mode and flag follow the real mode byte. The remaining groups use the
+// shadow context, which supplies the stock rate while the port runs faster.
+static unsigned worldAnimsStockHz(int g) {
     if (!g_waReady || !g_fcHooked || !g_cfg.fixWorldAnims || !worldGroupEnabled(g) ||
         g_cfg.passthrough || !g_fps60 || g_phaseFixMuted) {
-        return 1;
+        return 0;
     }
-    unsigned fps = g_fpsImmsFast ? 120u : 60u;
     if (g == kWaGroupMode || g == kWaGroupFlag) {
-        return g_eng.modeByte && *(volatile uint8_t*)g_eng.modeByte == 1 ? fps / 60u : 1u;
+        return g_eng.modeByte && *(volatile uint8_t*)g_eng.modeByte == 1 ? 60u : 0u;
     }
-    if (!g_shadowOn || !g_shadowMode) {
-        return 1;
-    }
+    if (!g_shadowOn || !g_shadowMode) return 0;
     uint8_t mode = *g_shadowMode;
-    if (mode != 1 && mode != 2) {
-        return 1;  // no stock context: leave the original code in charge
-    }
-    return fps / (mode == 1 ? 60u : 30u);
+    return mode == 2 ? 30u : mode == 1 ? 60u : 0u;
 }
 
-static float worldAnimsScale(int g) {
-    if (!g_waReady || !g_fcHooked || !g_cfg.fixWorldAnims || !worldGroupEnabled(g) ||
-        g_cfg.passthrough || !g_fps60 || g_phaseFixMuted) {
-        return 1.0f;
-    }
-    if (g == kWaGroupMode || g == kWaGroupFlag) {
-        return g_eng.modeByte && *(volatile uint8_t*)g_eng.modeByte == 1 ? g_frameClock.s60 : 1.0f;
-    }
-    if (!g_shadowOn || !g_shadowMode) return 1.0f;
-    uint8_t mode = *g_shadowMode;
-    return mode == 2 ? g_frameClock.s30 : mode == 1 ? g_frameClock.s60 : 1.0f;
+static unsigned worldAnimsN(unsigned stockHz) {
+    return stockHz ? (g_fpsImmsFast ? 120u : 60u) / stockHz : 1u;
 }
 
 static const char* worldAnimState() {
@@ -220,37 +201,65 @@ static volatile uint8_t* worldAnimsLiveMode() {
 }
 
 // From the per-tick hook, before the tick's updates run.
-static void updateWorldAnims() {
+static void updateWorldAnims(bool dupFrame) {
     if (!g_waPool) return;
-    *(volatile uintptr_t*)(g_waPool + kWorldLiveModeOffset) = (uintptr_t)worldAnimsLiveMode();
+    volatile uint8_t* p = g_waPool;
+    const uint32_t fc = g_eng.frameCounter ? *(volatile uint32_t*)g_eng.frameCounter : 0u;
+    const uint8_t skipTimer = g_timerMask && g_timerLogicalMask ? *g_timerMask : 0;
+    const bool variable = g_cfg.variableDt;
+    *(volatile uintptr_t*)(p + kWorldLiveModeOffset) = (uintptr_t)worldAnimsLiveMode();
     for (int g = 0; g < kWorldGroups; g++) {
-        if (g_cfg.variableDt) {
-            unsigned smode = (g == kWaGroupRepeat || g == kWaGroupObjects) &&
-                             g_shadowMode ? *g_shadowMode : 0;
-            worldAnimsApplyVariable(g, worldAnimsScale(g), smode);
-            continue;
+        const unsigned stockHz = worldAnimsStockHz(g);
+        const unsigned n = variable ? 1u : worldAnimsN(stockHz);
+        const bool active = variable ? stockHz != 0 : n > 1;
+        const LONG pacedHz = variable ? (LONG)stockHz : 0;
+        if (g_waStockHz[g] != pacedHz) {
+            InterlockedExchange(&g_waStockHz[g], pacedHz);
+            InterlockedIncrement(&g_waChanges[g]);
         }
-        unsigned n = worldAnimsN(g);
-        // notyett's gate: the timer families' mask (0 while they are off or
-        // muted) while this group is on, so a countdown's zero test waits on
-        // the very ticks their decrement skips
-        uint8_t tm = n > 1 ? g_timerLogicalMask : 0;
-        if (g_waPool[kWorldGroupStride * g + 3] != tm) g_waPool[kWorldGroupStride * g + 3] = tm;
         // The stock context for repeat counters and camera quake inputs can change
         // with N unchanged (60 fps in play and 120 in a 60 Hz menu are both 2)
-        unsigned smode = n > 1 && (g == kWaGroupRepeat || g == kWaGroupObjects) &&
-                         g_shadowMode ? *g_shadowMode : 0;
-        if (n != (unsigned)g_waN[g] || smode != (unsigned)g_waSmode[g]) {
+        const unsigned smode = active && (g == kWaGroupRepeat || g == kWaGroupObjects) &&
+                              g_shadowMode ? *g_shadowMode : 0;
+        const bool is60 = stockHz == 60;
+        uint8_t skip, skip2, skipLast;
+        uint32_t periodId;
+        if (variable) {
+            const uint8_t pulse = is60 ? g_frameClock.pulse60 : g_frameClock.pulse30;
+            skip = active && (!pulse || dupFrame);
+            skip2 = active && (!g_frameClock.pulse30 || dupFrame);
+            skipLast = skip;
+            periodId = (active ? (is60 ? g_frameClock.virtualFc60 : g_frameClock.virtualFc30)
+                               : fc) + 1u;
+            const float s = active ? (is60 ? g_frameClock.s60 : g_frameClock.s30) : 1.0f;
+            worldAnimsApplyVariable(g, s, smode);
+        } else {
+            const uint8_t mask = (uint8_t)(n - 1);
+            skip = (fc & mask) != 0;
+            skip2 = (fc & (mask << 1)) != 0;
+            skipLast = ((fc + 1) & mask) != 0;
+            periodId = (fc & ~(uint32_t)mask) + 1u;
+        }
+        p[kWorldGroupStride * g] = skip;
+        p[kWorldGroupStride * g + 1] = skip2;
+        p[kWorldGroupStride * g + 3] = active ? skipTimer : 0;
+        p[kWorldSkipLastOffset + g] = skipLast;
+        p[kWorldActiveOffset + g] = active;
+        *(volatile uint32_t*)(p + kWorldPeriodIdOffset + 4 * g) = periodId;
+        if (!variable && (n != (unsigned)g_waN[g] || smode != (unsigned)g_waSmode[g])) {
             worldAnimsApply(g, n, smode);
         }
+    }
+    if (variable) {
+        const uint64_t counts = (uint64_t)g_frameClock.virtualFc60 << 32 | g_frameClock.virtualFc30;
+        InterlockedExchange64(&g_waPulseCounts, (LONG64)counts);
     }
 }
 
 // ---------------------------------------------------------------------------
 // The measurement, from the watcher once per status interval: passes per tick
 // for each site, from its probe, over the frame counter's advance. Every gate
-// and counter is held to 1/N, as F1's are: over an interval with one N
-// throughout, the ticks it counted on must be the ticks it ran on over N.
+// and counter is checked against its expected stock cadence over the interval.
 // ---------------------------------------------------------------------------
 struct WaGroupVerdict {
     int live, wrong, intermittent;
@@ -261,6 +270,7 @@ struct WaSummary {
     bool valid;
     double perTick[kWorldGroups][2];  // group: {headline, second headline} passes per tick
     unsigned n[kWorldGroups];
+    unsigned stockHz[kWorldGroups];
     WaGroupVerdict v[kWorldGroups];
 };
 static WaSummary g_waLast = {};
@@ -268,18 +278,25 @@ static SRWLOCK g_waLastLock = SRWLOCK_INIT;
 static uint32_t g_waPrevProbe[(kWorldCodeOffset - kWorldProbeOffset) / 4] = {};
 static uint32_t g_waPrevGate[(kWorldProbeOffset - kWorldCounterOffset) / 16][2] = {};
 static uint32_t g_waPrevFc = 0;
+static uint32_t g_waPrevVirtual30 = 0, g_waPrevVirtual60 = 0;
 static LONG g_waPrevChanges[kWorldGroups] = {};
+static uint8_t g_waPrevTimerMask = 0;
+static bool g_waPrevVariable = false;
 static bool g_waPrevOk = false;
 
-static void waVerdict(const WaGroupVerdict& v, unsigned n, char* out, size_t cap) {
+static void waVerdict(const WaGroupVerdict& v, unsigned n, char* out, size_t cap,
+                      unsigned stockHz = 0) {
     if (!v.live) {
         snprintf(out, cap, "no counter ran");
     } else if (v.changed) {
-        snprintf(out, cap, "%d counters, N changed, no verdict", v.live);
+        snprintf(out, cap, "%d counters, cadence changed, no verdict", v.live);
     } else if (v.wrong) {
         snprintf(out, cap, "%d of %d counters WRONG, first %X", v.wrong, v.live, v.badSite);
     } else if (v.intermittent == v.live) {
         snprintf(out, cap, "%d counters, all intermittent, no verdict", v.live);
+    } else if (stockHz) {
+        snprintf(out, cap, "%d counters, %u Hz context OK, %d intermittent",
+                 v.live - v.intermittent, stockHz, v.intermittent);
     } else {
         snprintf(out, cap, "%d counters /%u OK, %d intermittent", v.live - v.intermittent, n,
                  v.intermittent);
@@ -293,12 +310,20 @@ static void measureWorldAnims(LONGLONG now) {
     const volatile uint32_t* gate = (const volatile uint32_t*)(g_waPool + kWorldCounterOffset);
     uint32_t fc = *g_eng.frameCounter;
     uint32_t ticks = fc - g_waPrevFc;
+    const bool variable = g_cfg.variableDt;
+    const uint8_t timerMask = g_timerMask ? g_timerLogicalMask : 0;
+    const uint64_t counts = (uint64_t)InterlockedCompareExchange64(&g_waPulseCounts, 0, 0);
+    const uint32_t virtual30 = (uint32_t)counts, virtual60 = (uint32_t)(counts >> 32);
+    const uint32_t pulses30 = virtual30 - g_waPrevVirtual30;
+    const uint32_t pulses60 = virtual60 - g_waPrevVirtual60;
     bool ok = g_waPrevOk && ticks > 0 && ticks < 100000;
     WaSummary sum = {};
     sum.valid = ok;
     for (int g = 0; g < kWorldGroups; g++) {
         sum.n[g] = (unsigned)g_waN[g];
-        sum.v[g].changed = g_waChanges[g] != g_waPrevChanges[g];
+        sum.stockHz[g] = (unsigned)g_waStockHz[g];
+        sum.v[g].changed = g_waChanges[g] != g_waPrevChanges[g] || variable != g_waPrevVariable ||
+                           (variable && (pulses30 > ticks || pulses60 > ticks));
     }
     char sites[900] = "";
     size_t su = 0;
@@ -313,24 +338,29 @@ static void measureWorldAnims(LONGLONG now) {
             g_waPrevGate[s.counter][0] = t;
             g_waPrevGate[s.counter][1] = k;
             WaGroupVerdict& gv = sum.v[s.group];
-            // a notyett counts on the timer families' ticks: no 1/N verdict
-            // while they are off and it counts on every tick
-            bool timed = s.kind != WA_NOTYETT || g_waPool[kWorldGroupStride * s.group + 3];
-            if (ok && dt && timed) {
+            const bool timer = s.kind == WA_NOTYETT;
+            if (ok && dt && (!timer || (timerMask && timerMask == g_waPrevTimerMask))) {
                 unsigned n = sum.n[s.group];
-                double want = (double)dt / n, slack = want * 0.05 > 2.0 ? want * 0.05 : 2.0;
+                const unsigned stockHz = sum.stockHz[s.group];
+                double want = (double)dt / (timer && n > 1 ? timerMask + 1u : n);
+                if (variable && stockHz) {
+                    // Use the delivered 30/60 Hz pulse rate, including the
+                    // clock's hitch clamp. The flipbook and timers use 30 Hz.
+                    const bool use30 = stockHz == 30 || timer || s.kind == WA_COUNT2;
+                    want = (double)dt * (use30 ? pulses30 : pulses60) / ticks;
+                }
+                const double slack = std::max(want * 0.05, 2.0);
                 gv.live++;
                 gv.ran += dt;
                 gv.counted += dk;
-                // Only a site reached on (nearly) every tick can be held to 1/N.
-                // One reached on some ticks only can be reached on stock ticks
-                // more or less often than 1 in N without anything being wrong:
+                // Only a site reached on nearly every tick can be checked
+                // against the interval's cadence:
                 // a particle killed on a stock tick never reaches its later
                 // slots on that tick, at any frame rate.
                 if (dt < ticks - ticks / 50) {
                     gv.intermittent++;
-                } else if (fabs((double)dk - want) > slack && !gv.wrong++) {
-                    gv.badSite = s.site;
+                } else if (!gv.changed && fabs((double)dk - want) > slack) {
+                    if (!gv.wrong++) gv.badSite = s.site;
                 }
             }
         }
@@ -343,19 +373,26 @@ static void measureWorldAnims(LONGLONG now) {
     }
     for (int g = 0; g < kWorldGroups; g++) g_waPrevChanges[g] = g_waChanges[g];
     g_waPrevFc = fc;
+    g_waPrevVirtual30 = virtual30;
+    g_waPrevVirtual60 = virtual60;
+    g_waPrevTimerMask = timerMask;
+    g_waPrevVariable = variable;
     g_waPrevOk = true;
     if (!ok) return;
     char human[96], effect[96], scenery[96], modeq[96], repeat[96], menu[96], flag[96];
     char skip[96], player[96];
-    waVerdict(sum.v[2], sum.n[2], human, sizeof(human));
-    waVerdict(sum.v[3], sum.n[3], effect, sizeof(effect));
-    waVerdict(sum.v[6], sum.n[6], scenery, sizeof(scenery));
-    waVerdict(sum.v[kWaGroupMode], sum.n[kWaGroupMode], modeq, sizeof(modeq));
-    waVerdict(sum.v[kWaGroupRepeat], sum.n[kWaGroupRepeat], repeat, sizeof(repeat));
-    waVerdict(sum.v[kWaGroupMenu], sum.n[kWaGroupMenu], menu, sizeof(menu));
-    waVerdict(sum.v[kWaGroupFlag], sum.n[kWaGroupFlag], flag, sizeof(flag));
-    waVerdict(sum.v[kWaGroupSkip], sum.n[kWaGroupSkip], skip, sizeof(skip));
-    waVerdict(sum.v[kWaGroupPlayer], sum.n[kWaGroupPlayer], player, sizeof(player));
+    auto verdict = [&](int g, char (&out)[96]) {
+        waVerdict(sum.v[g], sum.n[g], out, sizeof(out), sum.stockHz[g]);
+    };
+    verdict(2, human);
+    verdict(3, effect);
+    verdict(6, scenery);
+    verdict(kWaGroupMode, modeq);
+    verdict(kWaGroupRepeat, repeat);
+    verdict(kWaGroupMenu, menu);
+    verdict(kWaGroupFlag, flag);
+    verdict(kWaGroupSkip, skip);
+    verdict(kWaGroupPlayer, player);
     logf("world anims: %s | sky /%u %.1f layer steps/tick | swing /%u %.1f bones/tick | "
          "human /%u talk %.1f heads/tick, mood %.1f/tick, %s | effect /%u %.1f particles/tick, "
          "%s | emitter /%u %.1f emitters/tick | turn /%u %.1f turns/tick | scenery /%u %.1f "
@@ -459,7 +496,7 @@ static void installWorldAnims() {
     g_waPool = pool;
     for (int g = 0; g < kWorldGroups; g++) {
         worldAnimsApply(g, 1);
-        g_waS[g] = 1.0f;
+        *(uint32_t*)(pool + kWorldPeriodIdOffset + 4 * g) = 1;
     }
     g_waPool = nullptr;
     uint8_t jumps[kWaWindows][32];
@@ -598,14 +635,22 @@ extern "C" __declspec(dllexport) int OkamiWorldAnimSelfTest(const char* mainPath
         for (const auto& c : kWorldCalls) fails += fwrite(g_eng.main + c.rva, 1, 5, f) != 5;
         fclose(f);
     } else fails++;
-    // every combination through the per-tick hook: each group's mask, s and slots.
+    // Every combination through the per-tick hook: cadence, scale and literals.
     // Each group's N depends on its own switch only, so the group switches take
     // the patterns that show that: all off, all on, each alone, each missing.
     snprintf(path, sizeof(path), "%s\\modes.csv", outDir);
+    volatile uint32_t* const counter = g_eng.frameCounter;
+    const uint32_t savedFc = *counter;
+    uint8_t timerSkip = 0;
+    uint8_t* const savedTimer = g_timerMask;
+    const bool savedFixTimers = g_cfg.fixActionTimers;
+    g_timerMask = &timerSkip;
+    g_cfg.fixActionTimers = true;
     if (FILE* f = fopen(path, "w")) {
-        fprintf(f, "fps,mode,real,master,groups,muted,shadow,hook,complete");
+        fprintf(f, "fps,mode,real,master,groups,muted,shadow,hook,complete,fc,timerMask");
         for (int g = 0; g < kWorldGroups; g++) {
-            fprintf(f, ",mask%d,scale%d,mask2_%d,smode%d,intn%d", g, g, g, g, g);
+            fprintf(f, ",skip%d,scale%d,skip2_%d,smode%d,intn%d,last%d,timer%d,active%d,period%d",
+                    g, g, g, g, g, g, g, g, g);
         }
         for (const auto& l : kWorldLiterals) fprintf(f, ",slot%X", l.rva);
         fprintf(f, "\n");
@@ -648,23 +693,72 @@ extern "C" __declspec(dllexport) int OkamiWorldAnimSelfTest(const char* mainPath
             g_phaseFixMuted = muted;
             g_fcHooked = hook != 0;
             g_waReady = complete != 0;
+            *counter = 0x4000 + pi;
             frameClockOnTick();
             fails += *(uintptr_t*)(g_waPool + kWorldLiveModeOffset) !=
                      (uintptr_t)worldAnimsLiveMode();
-            fprintf(f, "%d,%d,%d,%d,%d,%d,%d,%d,%d", fps, mode, real, master, groups, muted,
-                    shadow, hook, complete);
+            fprintf(f, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u", fps, mode, real, master, groups, muted,
+                    shadow, hook, complete, *counter, (unsigned)g_timerLogicalMask);
             for (int g = 0; g < kWorldGroups; g++) {
-                fprintf(f, ",%u,%.9g,%u,%u,%u", (unsigned)g_waPool[kWorldGroupStride * g],
+                fprintf(f, ",%u,%.9g,%u,%u,%u,%u,%u,%u,%u", (unsigned)g_waPool[kWorldGroupStride * g],
                         (double)*(float*)(g_waPool + kWorldGroupStride * g + 4),
                         (unsigned)g_waPool[kWorldGroupStride * g + 1],
                         (unsigned)g_waPool[kWorldGroupStride * g + 2],
-                        *(uint32_t*)(g_waPool + kWorldIntNOffset + 4 * g));
+                        *(uint32_t*)(g_waPool + kWorldIntNOffset + 4 * g),
+                        (unsigned)g_waPool[kWorldSkipLastOffset + g],
+                        (unsigned)g_waPool[kWorldGroupStride * g + 3],
+                        (unsigned)g_waPool[kWorldActiveOffset + g],
+                        *(uint32_t*)(g_waPool + kWorldPeriodIdOffset + 4 * g));
             }
             for (const auto& l : kWorldLiterals) fprintf(f, ",%.9g", (double)*(float*)(g_waPool + l.slot));
             fprintf(f, "\n");
         }
         fclose(f);
     } else fails++;
+    // Capture the real tick hook's pool for the variable-cadence emulator.
+    snprintf(path, sizeof(path), "%s\\pulses.bin", outDir);
+    if (FILE* f = fopen(path, "wb")) {
+        const LONGLONG savedFreq = g_qpcFreq;
+        const LONG savedTarget = g_targetHz;
+        g_qpcFreq = 1000000;
+        g_fcTestQpc = 1000000;
+        g_targetHz = 144;
+        g_frameClock = FrameTimeClock{};
+        g_cfg.variableDt = true;
+        g_fps60 = g_shadowOn = g_fcHooked = g_waReady = true;
+        g_cfg.fixWorldAnims = true;
+        g_cfg.fixPlayerAnims = true;  // the last pattern leaves player disabled
+        *counter = 0x5000;
+        const uint32_t intervals[] = {6944, 5880, 9400, 4100, 7300, 16500, 5400, 6800};
+        for (int t = 0; t < 128; t++) {
+            const uint32_t dt = t == 25 || t == 80 ? 51000 : intervals[t % 8];
+            const uint32_t mode = t < 64 ? 2 : 1;
+            const uint32_t real = t >= 118 ? 2 : 1;
+            const uint32_t muted = t == 40 || t == 98;
+            const uint32_t timerMuted = t >= 108 && t < 118;
+            *g_shadowMode = (uint8_t)mode;
+            *g_eng.modeByte = (uint8_t)real;
+            g_phaseFixMuted = muted;
+            g_timerFixMuted = timerMuted;
+            g_fcTestQpc += dt;
+            if (t != 10 && t != 64 && t != 102) (*counter)++;
+            frameClockOnTick();
+            const uint32_t sample[] = {*counter, dt, mode, real, muted, timerMuted};
+            fails += fwrite(sample, sizeof(sample), 1, f) != 1;
+            fails += fwrite(g_waPool, kWorldCounterOffset, 1, f) != 1;
+        }
+        fclose(f);
+        g_cfg.variableDt = false;
+        g_frameClock = FrameTimeClock{};
+        g_qpcFreq = savedFreq;
+        g_targetHz = savedTarget;
+        g_fcTestQpc = 0;
+        g_timerFixMuted = 0;
+    } else fails++;
+    *counter = savedFc;
+    g_timerMask = savedTimer;
+    g_cfg.fixActionTimers = savedFixTimers;
+    g_timerLogicalMask = savedTimer ? actionTimerLogicalMask() : 0;
     fails += memcmp(installedCode, g_waPool + kWorldCodeOffset, sizeof(installedCode)) != 0;
     fails += *(float*)(g_waPool + kWorldZeroOffset) != 0.0f ||
              *(float*)(g_waPool + kWorldZeroOffset + 4) != 1.0f;
@@ -700,6 +794,7 @@ extern "C" __declspec(dllexport) int OkamiWorldAnimSelfTest(const char* mainPath
         auto run = [&](uint32_t bad) {
             for (uint32_t t = 0; t < 600; t++) {
                 (*fcp)++;
+                updateWorldAnims(false);
                 for (const auto& st : kWorldSites) {
                     if (st.kind == WA_ROOT && st.group == 1) probe[st.probe] += 3;
                     if (st.role == 0 && st.group == 2) probe[st.probe] += 1;
@@ -708,7 +803,10 @@ extern "C" __declspec(dllexport) int OkamiWorldAnimSelfTest(const char* mainPath
                     if (!waCounted(st.kind)) continue;
                     volatile uint32_t* c = gate + kWorldCounterStride / 4 * st.counter;
                     c[0]++;
-                    if ((*fcp & (uint32_t)(g_waN[st.group] - 1)) == 0 || st.site == bad) c[1]++;
+                    const uint8_t* p = g_waPool + kWorldGroupStride * st.group;
+                    const uint8_t skip = st.kind == WA_COUNTLAST ? g_waPool[kWorldSkipLastOffset + st.group] :
+                                         st.kind == WA_COUNT2 ? p[1] : st.kind == WA_NOTYETT ? p[3] : p[0];
+                    if (!skip || st.site == bad) c[1]++;
                 }
             }
             measureWorldAnims(0);
@@ -716,10 +814,9 @@ extern "C" __declspec(dllexport) int OkamiWorldAnimSelfTest(const char* mainPath
         run(0);
         int counted[kWorldGroups] = {};
         for (const auto& st : kWorldSites) {
-            // as measureWorldAnims: a notyett has no verdict while its group's
-            // timer byte is 0
+            // Match measureWorldAnims while the timer family is disabled.
             if (waCounted(st.kind) &&
-                (st.kind != WA_NOTYETT || g_waPool[kWorldGroupStride * st.group + 3]))
+                (st.kind != WA_NOTYETT || g_timerLogicalMask))
                 counted[st.group]++;
         }
         WaSummary s = g_waLast;
@@ -827,6 +924,10 @@ extern "C" __declspec(dllexport) int OkamiWorldAnimSelfTest(const char* mainPath
                 fails += g_waPool[kWorldGroupStride * g] != 0 ||
                          g_waPool[kWorldGroupStride * g + 1] != 0 ||
                          g_waPool[kWorldGroupStride * g + 2] != 0 ||
+                         g_waPool[kWorldGroupStride * g + 3] != 0 ||
+                         g_waPool[kWorldSkipLastOffset + g] != 0 ||
+                         g_waPool[kWorldActiveOffset + g] != 0 ||
+                         *(uint32_t*)(g_waPool + kWorldPeriodIdOffset + 4 * g) != *counter + 1u ||
                          *(uint32_t*)(g_waPool + kWorldIntNOffset + 4 * g) != 1 ||
                          *(float*)(g_waPool + kWorldGroupStride * g + 4) != 1.0f;
             }

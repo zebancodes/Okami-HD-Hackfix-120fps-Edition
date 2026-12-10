@@ -41,7 +41,7 @@ def make_pool(hdr, img, n, captured, live, broken=None):
         pool = pool.replace(pair, struct.pack("<II", PAIR[0], 0x3F666666))
     if broken == "context" and n > 1:
         pool[hdr["stride"] * hdr["names"].index("objects") + 2] = 3 - captured
-    pool[hdr["live_mode"] + 8] = live
+    pool[hdr["live_mode_value"]] = live
     return pool
 
 
@@ -90,10 +90,10 @@ def trajectory(ref, fixed, hdr, img, fps, captured, live, factor, count):
         pool = make_pool(hdr, img, n, mode, live)
         for off in (hdr["stride"] * hdr["names"].index("objects"),):
             fixed.mu.mem_write(POOL + off, bytes(pool[off:off + 8]))
-        fixed.mu.mem_write(POOL + hdr["live_mode"] + 8, bytes([mode]))
+        fixed.mu.mem_write(POOL + hdr["live_mode_value"], bytes([mode]))
         fixed.mu.mem_write(BASE + MODE, bytes([mode]))
         ref.mu.mem_write(BASE + MODE, bytes([mode]))
-        fixed.mu.mem_write(BASE + wa.FC, struct.pack("<I", tick))
+        wa.set_world_tick(fixed, tick, hdr, n)
         ref.mu.mem_write(BASE + wa.FC, struct.pack("<I", tick))
         if not tick & (n - 1):
             ref.call(0x476030, BASE + CAMERA)

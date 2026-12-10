@@ -357,6 +357,7 @@ def main():
             pool = vw.pool_data(hdr, img, n)
             for residue in range(n):
                 fc = next(it)
+                vw.write_fixed_cadence(pool, hdr, n, fc)
                 got = run(c, patched, pool, s, fc, False)
                 want = stock if n == 1 else run(c, refs[c.name], pool, s, fc, residue != 0)
                 runs += 1

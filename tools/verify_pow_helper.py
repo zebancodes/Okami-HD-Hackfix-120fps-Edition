@@ -24,6 +24,7 @@ LOW = 0xFFFFFFFF
 def make_pool(hdr, broken):
     pool = wa.relocated_pool(hdr, BASE, POOL)
     struct.pack_into("<ff", pool, hdr["zero"], 1e30 if broken else 0.0, 1.0)
+    wa.write_fixed_cadence(pool, hdr, 1, 0)
     for g in range(hdr["groups"]):
         struct.pack_into("<f", pool, hdr["stride"] * g + 4, 1.0)
         struct.pack_into("<I", pool, hdr["intn"] + 4 * g, 1)
@@ -129,7 +130,7 @@ def check_stubs(hdr, pool, rnd, problems):
             wa.zero_pages(emu, wa.OBJ, 2 * vmt.PAGE)
             st = vmt.random_state(rnd)
             st["rax"], st["rbx"] = wa.OBJ, wa.OBJ + vmt.PAGE
-            label = "%s main+%X s=%.9g mask=0" % (name, site, s)
+            label = "%s main+%X s=%.9g skip=0" % (name, site, s)
             store = None
             if site == 0x194D05:   # movss xmm0, [rax+1f4]
                 emu.wf(st["rax"] + 0x1F4, 0.75)
@@ -209,7 +210,7 @@ def main():
     helper_runs, helper_worst = check_helper(hdr, pool, rnd, problems)
     stub_runs, stub_worst = check_stubs(hdr, pool, rnd, problems)
     print("pow helper: %d runs at both stack alignments, max relative error %.3g" % (helper_runs, helper_worst))
-    print("live stubs: %d runs with mask=0, max relative error %.3g" % (stub_runs, stub_worst))
+    print("live stubs: %d runs with skip=0, max relative error %.3g" % (stub_runs, stub_worst))
     for issue in problems[:12]:
         print("   PROBLEM " + issue)
     print("FAILED: %d problems" % len(problems) if problems else "all checks passed")

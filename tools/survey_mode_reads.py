@@ -68,7 +68,8 @@ REVIEWED = {
     0x1826CA: ("F6", "movzx eax, byte ptr [rip + 0x9e8574]",
                "cPad held time += mode: count 1826D4 (the store)"),
     0x1B2AA7: ("F6", "cmp byte ptr [rip + 0x9b8197], 1",
-               "layout flipbook: hold += 1 on ticks of one parity in mode 1: count2 1B2AC3"),
+               "layout flipbook: fixed-rate parity in mode 1; flipparity 1B2AA7 bypasses it "
+               "so count2 1B2AC3 follows the variable 30 Hz pulse"),
     0x1C0A6D: ("F6", "movzx ecx, byte ptr [rip + 0x9aa1d1]",
                "memory card: 8 / mode ticks: imuln 1C0A74"),
     0x1C1597: ("F6", "movzx ecx, byte ptr [rip + 0x9a96a7]",
@@ -128,7 +129,7 @@ REVIEWED = {
 }
 # F6 entries whose world_anims.h sites are not a kind at the read itself
 F6_SITES = {int(x, 16) for why in (e[2] for e in REVIEWED.values() if e[0] == "F6")
-            for x in re.findall(r"\b(?:dst|count2?|lin|imuln|smode|notyet) ([0-9A-F]{6})\b",
+            for x in re.findall(r"\b(?:dst|count2?|lin|imuln|smode|notyet|flipparity) ([0-9A-F]{6})\b",
                                 why)}
 
 

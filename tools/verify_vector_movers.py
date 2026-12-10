@@ -177,7 +177,7 @@ def machine(im, pool, imports):
     return e
 
 
-def execute(e, begin, end, frame, setup=None):
+def execute(e, begin, end, frame, setup=None, cadence=()):
     rsp = vmt.STACK_TOP - 0x2000
     e.set_reg("rsp", rsp)
     e.set_reg("rcx", OBJ)
@@ -185,7 +185,7 @@ def execute(e, begin, end, frame, setup=None):
     e.set_reg("rdi", OBJ)
     e.set_reg("rsi", TARGET)
     e.mu.mem_write(rsp, struct.pack("<Q", vmt.SENTINEL))
-    e.mu.mem_write(BASE + vw.FC, struct.pack("<I", frame))
+    vw.set_world_tick(e, frame, *cadence)
     if setup:
         setup(e)
     stop_at = vmt.SENTINEL if end is None else BASE + end
@@ -221,7 +221,7 @@ def check_inventory(hdr):
                 "block edge %X lies inside a window" % edge
 
 
-def check_bobber(im, pool, image, imports, n, residue, blocks, bit, zero, mode, phase):
+def check_bobber(im, pool, image, imports, hdr, n, residue, blocks, bit, zero, mode, phase):
     """Run a bobber's phase and sway blocks for three stock periods at N."""
     e = machine(im, pool, imports)
     o = machine(bytearray(image), None, imports)
@@ -241,7 +241,7 @@ def check_bobber(im, pool, image, imports, n, residue, blocks, bit, zero, mode, 
         for begin, end in blocks:
             if len(blocks) > 1 and begin == blocks[-1][0]:
                 position = vec(e, POSITION)   # the hover's y blend ran in the block before
-            execute(e, begin, end, residue + tick, zero_regs)
+            execute(e, begin, end, residue + tick, zero_regs, (hdr, n))
         after = struct.unpack("<h", e.mu.mem_read(OBJ + 0xE40, 2))[0]
         assert after - before in (0, 1), "phase moved by %d in one tick" % (after - before)
         if after != before:
@@ -371,7 +371,7 @@ def main():
                 for phase in (0, 359, 7000, -3):
                     cases += 1
                     try:
-                        steps += check_bobber(im, pool, image, imports, n, residue, blocks, bit,
+                        steps += check_bobber(im, pool, image, imports, hdr, n, residue, blocks, bit,
                                               zero, mode, phase)
                     except AssertionError as exc:
                         failures.append("%s N=%d residue=%d phase=%d: %s" %

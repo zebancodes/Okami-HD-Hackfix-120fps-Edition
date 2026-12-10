@@ -19,7 +19,7 @@ site,function,instruction,class,evidence
 19E10B,19E060,"cmp byte ptr [rip + 0x9ccb33], 1",select,"picks the 0.5 at 19E121, retargeted"
 19E4A8,19E469,"cmp byte ptr [rip + 0x9cc796], 1",select,"picks the 0.5 at 19E4BA, retargeted"
 1A401F,1A3E9E,"cmp byte ptr [rip + 0x9c6c1f], 1",select,"picks the 0.5 at 1A4028, retargeted"
-1B2AA7,1B2A74,"cmp byte ptr [rip + 0x9b8197], 1",F6,layout flipbook: hold += 1 on ticks of one parity in mode 1: count2 1B2AC3
+1B2AA7,1B2A74,"cmp byte ptr [rip + 0x9b8197], 1",F6,layout flipbook: fixed-rate parity in mode 1; flipparity 1B2AA7 bypasses it so count2 1B2AC3 follows the variable 30 Hz pulse
 1B475D,1B4740,"cmp byte ptr [rip + 0x9b64e1], 1",multiplier,mode_multipliers.h guard
 1B47CB,1B47C0,"cmp byte ptr [rip + 0x9b6473], 1",multiplier,mode_multipliers.h guard
 1B5427,1B5380,"cmp byte ptr [rip + 0x9b5817], 1",excluded,"the flipbook's parity seed, phase = fc & 1 in mode 1 (1B5380): kept, so the phase stays 0 or 1 and count2 1B2AC3 composes with the parity at any N"

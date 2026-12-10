@@ -196,6 +196,7 @@ def main():
         if args.broken == "attempts":
             im, pool = bad_attempt_gates(image, pool, img, n)
         for residue in range(n):
+            vw.write_fixed_cadence(pool, hdr, n, residue)
             for c in CHAINS:
                 scenarios = [("win%d" % k, [1.] * k + [0.] + [1.] * (len(c.sites) - k - 1), k)
                              for k in range(len(c.sites))]
@@ -229,7 +230,7 @@ def main():
                              (0x5CD690, 0x5CD760) * 2):
                 e = setup(im, pool, residue)
                 for k, fn in enumerate(sequence):
-                    e.mu.mem_write(vw.BASE + vw.FC, struct.pack("<I", residue + n * k))
+                    vw.set_world_tick(e, residue + n * k, hdr, n)
                     e.set_reg("rdx", 0)
                     e.call(fn, vw.OBJ)
                     want_count, cooldown = (k + 1, 0) if k < 3 else (0, 100)

@@ -225,7 +225,7 @@ Kinds (each proven against the binary before it is emitted):
   gate0  the same for a vtable slot whose callers read al: between stock
          ticks it returns eax = 0, what its own no-op path returns.
   count  an integer counter step skipped between stock ticks, exactly as F1
-         (gen_integer_skips.emit_gate) with this group's mask.
+         using this group's skip byte.
          A register step names (load, store, path, None); an optional fifth
          element, -1 or +1, records the direction when the unit is a register
          initialized in the function. The same-field path proof still applies.
@@ -301,7 +301,7 @@ Kinds (each proven against the binary before it is emitted):
          overwrite these flags.
   notyett notyet on the zero test of a countdown one of the timer families
          (action, memory or lea timers: action_timers.h and its kin) paces:
-         its mask is theirs, mirrored by the runtime into the group's byte at
+         their per-tick skip is mirrored by the runtime into the group's byte at
          [8g + 3] while the group is on, so the test reads "not yet" on the very ticks
          their decrement skips, and never while they are off (the decrement
          would then run on a 0 and wrap). extra (the not-yet path, the
@@ -334,12 +334,12 @@ Kinds (each proven against the binary before it is emitted):
   stockfps `movzx r32, byte [fps]` feeding either seconds from the stock-paced
          manager count or floor(fps/30)*15 for the stock-paced camera quake.
          Read 30 for battle seconds, or the stock context's 30/60 for camera
-         quakes, while the matching family is paced. A zero mask retains the
+         quakes, while the matching family is paced. An inactive group retains the
          original byte. Both paths preserve incoming flags.
   stockpair a mode-indexed movss of the quake retention pair, feeding only
          the camera's B663D0 store. While its whole-function gate is active,
          load the exact shipped pair from private bytes using the live shadow
-         mode; a zero mask retains the original mutable-table read.
+         mode; an inactive group retains the original mutable-table read.
   hold   a compare whose outcome is decided once a stock period: on a stock
          tick it runs and its flags, with fc + 1, go to its own 16-byte slot
          (the counter slot after its own); on the other ticks of that period
@@ -372,13 +372,13 @@ Kinds (each proven against the binary before it is emitted):
 Every stub also counts its passes in a probe dword (inside pushfq/popfq), so
 the log can say how often each site runs in the game.
 
-Pool layout: group g's stock-tick mask (0/1/3, as F1) at [8g], the same mask
-shifted left once (count2) at [8g+1], the stock context's mode (smode) at
-[8g+2] and s at [8g+4], for up to 16 groups; 0.0 at [0x80] for the roots and
-1.0 at [0x84]; each group's N as a dword at [0xC0 + 4g] (imuln); counters
-{ticks, counted, last tick, passes} for the counted sites from [0x100] (2048);
+Pool layout: group g's per-tick skip bytes at [8g] and [8g+1] (count2),
+the stock context's mode at [8g+2], the timer skip at [8g+3] and s at
+[8g+4]; 0.0 and 1.0 at [0x80] and [0x84]; last-tick skips at [0x90 + g],
+active bytes at [0xA0 + g], N at [0xC0 + 4g] and stock period IDs at
+[0x100 + 4g]; counters {ticks, counted, last tick, passes} from [0x140];
 literal slots from [0x8100] (512), one per constant, kind and group; probes from
-[0x8900] (4096); the shared power helper from 0xC900, then the stubs. At s = 1
+[0x8900] (4096); the shared power helper from 0xC900, then the stubs. When inactive
 (30 fps, F9, the phase key muted, a group off) every stub is the original
 code.
 
@@ -407,7 +407,8 @@ GROUPS = ("sky", "swing", "human", "effect", "emitter", "turn", "scenery", "obje
           "repeat", "actor", "menu", "steer", "flag", "skip", "player")
 MAX_GROUPS = 16
 GROUP_STRIDE, ZERO_OFFSET, LIVE_MODE_OFFSET, INTN_OFFSET = 8, 0x80, 0x88, 0xC0
-COUNTER_OFFSET, SLOT = 0x100, 16
+SKIP_LAST_OFFSET, ACTIVE_OFFSET, PERIOD_ID_OFFSET = 0x90, 0xA0, 0x100
+COUNTER_OFFSET, SLOT = 0x140, 16
 LITERAL_OFFSET, PROBE_OFFSET, CODE_OFFSET = 0x8100, 0x8900, 0xC900
 MAX_COUNTERS = (LITERAL_OFFSET - COUNTER_OFFSET) // SLOT
 MAX_LITERALS = (PROBE_OFFSET - LITERAL_OFFSET) // 4
@@ -420,7 +421,7 @@ KIND = {"lin": 0, "sq": 1, "src": 2, "dst": 3, "pre": 4, "root": 5, "gatefn": 6,
         "blend": 29, "blendr": 30, "srcblend": 31, "immstore": 32,
         "srcroot": 33, "notyetneg": 34, "notyetb": 35,
         "dstn": 36, "callvec": 37, "notyetend": 38, "hold": 39, "callend": 40, "divn": 41, "notyett": 42,
-        "stockfps": 43, "stockpair": 44, "limsq": 45}
+        "stockfps": 43, "stockpair": 44, "limsq": 45, "flipparity": 46}
 CALL_KINDS = ("callscale", "callblend", "callgate", "callvec", "callend")
 # callvec's targets: the movers that take this tick's displacement vector in rdx
 VEC_MOVERS = {0x2DA3F0}
@@ -451,7 +452,10 @@ CVEC_SCALE = "?ScaleXYZ@cVec@math@wk@@SAXAEAV123@AEBV123@M@Z"  # ScaleXYZ(out, i
 CVEC_TIMES = "??DcVec@math@wk@@QEBA?AV012@M@Z"                  # cVec::operator*(float) const
 CVEC_SCALE4 = "?Scale@cVec@math@wk@@SAXAEAV123@AEBV123@M@Z"     # Scale(out, in, float): all four lanes
 assert len(GROUPS) <= MAX_GROUPS and MAX_GROUPS * GROUP_STRIDE <= ZERO_OFFSET
-assert ONE_OFFSET + 4 <= INTN_OFFSET and INTN_OFFSET + 4 * MAX_GROUPS <= COUNTER_OFFSET
+assert ONE_OFFSET + 4 <= LIVE_MODE_OFFSET and LIVE_MODE_OFFSET + 8 <= SKIP_LAST_OFFSET
+assert SKIP_LAST_OFFSET + MAX_GROUPS <= ACTIVE_OFFSET
+assert ACTIVE_OFFSET + MAX_GROUPS <= INTN_OFFSET and INTN_OFFSET + 4 * MAX_GROUPS <= PERIOD_ID_OFFSET
+assert PERIOD_ID_OFFSET + 4 * MAX_GROUPS <= COUNTER_OFFSET
 TIMER_FAMILIES = ("action_timers.h", "memory_timers.h", "lea_timers.h")
 
 # (group, kind, rva, instruction as capstone prints it, extra, reason)
@@ -880,7 +884,10 @@ MANIFEST = [
      "+= 1 when mode != 1, or when (fc & 1) == the layout's phase(+2F, seeded fc & 1 by "
      "1B5380), and the cell advances past +69: 30 holds a second at 30 and at 60. At 120 "
      "the parity passes every other tick; with (fc >> 1) & (N-1) == 0 as well, once in "
-     "four, whatever the phase"),
+     "four, whatever the phase. At a variable rate, the step uses the 30 Hz pulse"),
+    ("mode", "flipparity", 0x1B2AA7, "cmp byte ptr [rip + 0x9b8197], 1", 0x1B2AC3,
+     "the flipbook's 30 Hz pulse replaces its raw frame parity gate while variable pacing "
+     "is active, so either stored parity can advance on the pulse"),
     ("mode", "imuln", 0x1C0A74, "div ecx", 0x1C0A6D,
      "memory-card screen (1C0160): +288 = 8 / mode, a wait in ticks"),
     ("mode", "imuln", 0x1C159E, "div ecx", 0x1C1597,
@@ -11271,7 +11278,7 @@ MANIFEST = [
     # active path ran on N - 1 of every N ticks (smoke puffs piling up over a battle's enemies at
     # 60 and 120, seen in play). early_countdowns --check now fails on that shape. notyet for a count
     # row's countdown (its group); notyett for the timer families' (action, memory, lea timers),
-    # whose mask it takes, so it never runs while they are off.
+    # whose skip byte it mirrors when the timers are enabled.
     # Left: zero tests behind a motion's "ended" answer (event_counters.event_gated: 1F13A3,
     # 1FD14D, 208FB5, 36A1A6, 3C45EB, 562598, 651967, 651BC7): they run once a loop of a looping
     # motion, and a "not yet" would drop the loop ends that fall between stock ticks; countdowns
@@ -11990,6 +11997,7 @@ FLAGS6 = frozenset(gis.FLAGS)
 
 
 def group_mask(g):
+    """skip byte for the group's stock cadence"""
     return GROUP_STRIDE * GROUPS.index(g)
 
 
@@ -11998,18 +12006,30 @@ def group_scale(g):
 
 
 def group_timer_mask(g):
-    """the timer families' mask while the group is on (notyett), 0 otherwise"""
+    """the timer families' per-tick skip while the group is on (notyett)"""
     return GROUP_STRIDE * GROUPS.index(g) + 3
 
 
 def group_mask2(g):
-    """the mask shifted left once: count2's gate on the counter's bits 1 and up"""
+    """skip byte for count2's flipbook cadence"""
     return GROUP_STRIDE * GROUPS.index(g) + 1
 
 
 def group_smode(g):
     """the stock context's mode byte, for smode"""
     return GROUP_STRIDE * GROUPS.index(g) + 2
+
+
+def group_skip_last(g):
+    return SKIP_LAST_OFFSET + GROUPS.index(g)
+
+
+def group_active(g):
+    return ACTIVE_OFFSET + GROUPS.index(g)
+
+
+def group_period_id(g):
+    return PERIOD_ID_OFFSET + 4 * GROUPS.index(g)
 
 
 def group_intn(g):
@@ -12342,16 +12362,14 @@ def emit_srcroot(pool, ins, temp, group):
 
 def emit_phase_keep(pool, ins, group, last, unit):
     """After the instruction: on the first (or last) tick of each stock period
-    keep its xmmD; on the others make it 0 (or 1.0 with unit). Flags and rax
-    are saved around the test."""
+    keep its xmmD; on the others make it 0 (or 1.0 with unit). Save flags
+    around the test."""
     tr.emit_relocated(pool, ins, None)
     d = gmt.xmm_index(ins.reg_name(ins.operands[0].reg))
-    pool.emit(b"\x9C\x50")                                  # pushfq; push rax
-    pool.game_rel32(b"\x8B\x05", tr.FRAME_COUNTER)          # mov eax, [fc]
-    if last:
-        pool.emit(b"\xFF\xC0")                              # inc eax
-    pool.pool_rel32(b"\x84\x05", group_mask(group))         # test [mask], al
-    pool.emit(b"\x58\x74\x00")                              # pop rax; jz keep
+    pool.emit(b"\x9C")                                      # pushfq
+    skip_slot = group_skip_last(group) if last else group_mask(group)
+    pool.pool_rel32(b"\x80\x3D", skip_slot, trailing=b"\x00")
+    pool.emit(b"\x74\x00")                                  # jz keep
     at = len(pool.code)
     if unit:                                                # movss xmmD, [1.0]
         pool.pool_rel32(b"\xF3" + rex_for(d) + bytes([0x0F, 0x10, ((d & 7) << 3) | 5]),
@@ -12362,15 +12380,12 @@ def emit_phase_keep(pool, ins, group, last, unit):
     pool.emit(b"\x9D")                                      # popfq
 
 
-def emit_count_gate(pool, step, skip_bytes, flags, counter, group, last=False, mask=None,
+def emit_count_gate(pool, step, skip_bytes, flags, counter, skip_slot,
                     emit_step=None, flag_bytes=None):
-    """gen_integer_skips.emit_gate, reading this group's mask and counters.
-    With last, the step runs on the last tick of each stock period: the tick
-    is identified by fc + 1 throughout. mask names another mask byte (count2),
+    """Gate a counted step using its per-tick skip byte.
     emit_step writes the step itself (smode), and flag_bytes replaces the
     countdown's flag synthesis on a skipped tick (notyet)."""
     slot = COUNTER_OFFSET + SLOT * counter
-    mask = group_mask(group) if mask is None else mask
 
     def jcc8(opcode):
         pool.emit(bytes([opcode, 0]))
@@ -12382,18 +12397,16 @@ def emit_count_gate(pool, step, skip_bytes, flags, counter, group, last=False, m
     pool.emit(b"\x9C\x50")                                  # pushfq; push rax
     pool.pool_rel32(b"\xFF\x05", slot + gis.PASSES)
     pool.game_rel32(b"\x8B\x05", tr.FRAME_COUNTER)          # mov eax, [fc]
-    if last:
-        pool.emit(b"\xFF\xC0")                              # inc eax
     pool.pool_rel32(b"\x3B\x05", slot + gis.LAST_TICK)
     same = jcc8(0x74)
     pool.pool_rel32(b"\x89\x05", slot + gis.LAST_TICK)
     pool.pool_rel32(b"\xFF\x05", slot + gis.TICKS)
-    pool.pool_rel32(b"\x84\x05", mask)
+    pool.pool_rel32(b"\x80\x3D", skip_slot, trailing=b"\x00")
     skipped = jcc8(0x75)
     pool.pool_rel32(b"\xFF\x05", slot + gis.COUNTED)
     land(same)
     land(skipped)
-    pool.pool_rel32(b"\x84\x05", mask)                      # gate: test [mask], al
+    pool.pool_rel32(b"\x80\x3D", skip_slot, trailing=b"\x00")
     pool.emit(b"\x58\x0F\x85")                              # pop rax; jnz skip
     branch = len(pool.code)
     pool.emit(b"\0" * 4)
@@ -12419,7 +12432,7 @@ def emit_counted_prologue(pool, counter, group):
     jnz` with the entry flags still pushed: returns the jnz's rel32 field (to
     the held path)"""
     slot = COUNTER_OFFSET + SLOT * counter
-    mask = group_mask(group)
+    skip_slot = group_mask(group)
 
     def jcc8(opcode):
         pool.emit(bytes([opcode, 0]))
@@ -12435,12 +12448,12 @@ def emit_counted_prologue(pool, counter, group):
     same = jcc8(0x74)
     pool.pool_rel32(b"\x89\x05", slot + gis.LAST_TICK)
     pool.pool_rel32(b"\xFF\x05", slot + gis.TICKS)
-    pool.pool_rel32(b"\x84\x05", mask)
+    pool.pool_rel32(b"\x80\x3D", skip_slot, trailing=b"\x00")
     skipped = jcc8(0x75)
     pool.pool_rel32(b"\xFF\x05", slot + gis.COUNTED)
     land(same)
     land(skipped)
-    pool.pool_rel32(b"\x84\x05", mask)                      # gate: test [mask], al
+    pool.pool_rel32(b"\x80\x3D", skip_slot, trailing=b"\x00")
     pool.emit(b"\x58\x0F\x85")                              # pop rax; jnz held
     branch = len(pool.code)
     pool.emit(b"\0" * 4)
@@ -12483,15 +12496,14 @@ def emit_motion_gate(pool, step, counter, group, objreg, magic, flag_bytes):
 
 
 def emit_hold_gate(pool, step, counter, group):
-    """hold: on a stock tick the compare, then its flags and fc + 1 to the
+    """hold: on a stock tick the compare, then its flags and period ID to the
     hold slot (the counter slot after the site's own); between stock ticks
     the saved flags while the slot holds this period's stock tick, else the
     compare"""
     hold = COUNTER_OFFSET + SLOT * (counter + 1)
     branch = emit_counted_prologue(pool, counter, group)
     pool.emit(b"\x9D\x50")                                  # stock: popfq; push rax
-    pool.game_rel32(b"\x8B\x05", tr.FRAME_COUNTER)          # mov eax, [fc]
-    pool.emit(b"\xFF\xC0")                                  # inc eax
+    pool.pool_rel32(b"\x8B\x05", group_period_id(group))    # mov eax, [period ID]
     pool.pool_rel32(b"\x89\x05", hold + 8)                  # mov [hold + 8], eax
     pool.emit(b"\x58")                                      # pop rax
     tr.emit_relocated(pool, step, None)
@@ -12501,12 +12513,10 @@ def emit_hold_gate(pool, step, counter, group):
     join = len(pool.code)
     pool.emit(b"\0" * 4)
     struct.pack_into("<i", pool.code, branch, len(pool.code) - branch - 4)
-    pool.emit(b"\x9D\x50\x51")                              # held: popfq; push rax; push rcx
-    pool.game_rel32(b"\x8B\x05", tr.FRAME_COUNTER)          # mov eax, [fc]
-    pool.pool_rel32(b"\x0F\xB6\x0D", group_mask(group))     # movzx ecx, byte [mask]
-    pool.emit(b"\xF7\xD1\x21\xC8\xFF\xC0")                  # not ecx; and eax, ecx; inc eax
+    pool.emit(b"\x9D\x50")                                  # held: popfq; push rax
+    pool.pool_rel32(b"\x8B\x05", group_period_id(group))    # mov eax, [period ID]
     pool.pool_rel32(b"\x3B\x05", hold + 8)                  # cmp eax, [hold + 8]
-    pool.emit(b"\x59\x58\x75\x00")                          # pop rcx; pop rax; jne stale
+    pool.emit(b"\x58\x75\x00")                              # pop rax; jne stale
     jne = len(pool.code)
     pool.pool_rel32(b"\xFF\x35", hold)                      # push qword [hold]
     pool.emit(b"\x9D\xEB\x00")                              # popfq; jmp join
@@ -12546,10 +12556,10 @@ def emit_end_call(pool, counter, group, objreg, magic):
 
 
 def emit_smode_step(pool, ins, group):
-    """`sub r8, [mode]` at N > 1 subtracts the stock context's mode instead:
-    cmp byte [mask], 0; je orig; sub r8, [smode]; jmp done; orig: the
+    """`sub r8, [mode]` while paced subtracts the stock context's mode:
+    cmp byte [active], 0; je orig; sub r8, [smode]; jmp done; orig: the
     original, relocated; done. The cmp's flags are dead: sub writes all six."""
-    pool.pool_rel32(b"\x80\x3D", group_mask(group), trailing=b"\x00")   # cmp byte [mask], 0
+    pool.pool_rel32(b"\x80\x3D", group_active(group), trailing=b"\x00")
     pool.emit(b"\x74\x00")                                              # je orig
     je = len(pool.code)
     code = bytes(ins.bytes)
@@ -12560,6 +12570,21 @@ def emit_smode_step(pool, ins, group):
     pool.code[je - 1] = len(pool.code) - je
     tr.emit_relocated(pool, ins, None)
     pool.code[jmp - 1] = len(pool.code) - jmp
+
+
+def emit_flipbook_parity(pool, ins, group):
+    """A paced group with integer N=1 takes the parity bypass.
+    Clear ZF on that path so the original JNE reaches the pulse-gated increment.
+    """
+    tr.emit_relocated(pool, ins, None)
+    pool.emit(b"\x9C")
+    pool.pool_rel32(b"\x80\x3D", group_active(group), trailing=b"\x00")
+    inactive = emit_jcc32(pool, 4)
+    pool.pool_rel32(b"\x83\x3D", group_intn(group), trailing=b"\x01")
+    fixed = emit_jcc32(pool, 5)
+    pool.emit(b"\x83\x24\x24\xBF")  # and dword [rsp], ~0x40
+    patch_rel32(pool, (inactive, fixed), pool.here())
+    pool.emit(b"\x9D")
 
 
 def emit_imuln(pool, ins, group):
@@ -12587,12 +12612,12 @@ FPS_BYTE = 0xB6AC44
 
 def emit_stockfps(pool, ins, group, quake=False):
     """Read the original byte; use stock units for a paced count while enabled.
-    The zero mask (stock rate or this family off) preserves the original read.
+    The inactive group preserves the original read.
     movzx/mov r32 both zero the upper half; preserve the incoming flags too.
     """
     tr.emit_relocated(pool, ins, None)
     pool.emit(b"\x9C")
-    pool.pool_rel32(b"\x80\x3D", group_mask(group), trailing=b"\x00")
+    pool.pool_rel32(b"\x80\x3D", group_active(group), trailing=b"\x00")
     r = R32[ins.reg_name(ins.operands[0].reg)]
     replacement = (b"\x41" if r >= 8 else b"") + bytes([0xB8 + (r & 7)]) + struct.pack("<I", 30)
     pool.emit(b"\x74" + bytes([len(replacement)]))
@@ -12601,7 +12626,7 @@ def emit_stockfps(pool, ins, group, quake=False):
         # The same snapshot as the camera gate: N=2 alone cannot distinguish
         # 60-Hz gameplay from a 120-Hz tick in a stock-60 menu.
         pool.emit(b"\x9C")
-        pool.pool_rel32(b"\x80\x3D", group_mask(group), trailing=b"\x00")
+        pool.pool_rel32(b"\x80\x3D", group_active(group), trailing=b"\x00")
         pool.emit(b"\x74" + bytes([7 + 2 + len(replacement)]))
         pool.pool_rel32(b"\x80\x3D", group_smode(group), trailing=b"\x01")
         pool.emit(b"\x75" + bytes([len(replacement)]))
@@ -12622,7 +12647,7 @@ def emit_stockpair(pool, ins, group):
     pool.emit(struct.pack("<II", *QUAKE_PAIR))
     tr.emit_relocated(pool, ins, None)
     pool.emit(b"\x9C")
-    pool.pool_rel32(b"\x80\x3D", group_mask(group), trailing=b"\x00")
+    pool.pool_rel32(b"\x80\x3D", group_active(group), trailing=b"\x00")
     pool.emit(b"\x74\x00")
     off = len(pool.code) - 1
     pool.emit(b"\x50")
@@ -13053,10 +13078,10 @@ def emit_blend(pool, group):
 
 
 def emit_fn_gate(pool, counter, group, ret0=False):
-    """gen_menu_transitions.emit_fn_gate, reading this group's mask. With
+    """gen_menu_transitions.emit_fn_gate, reading the group's skip byte. With
     ret0, a tick between stock ticks returns eax = 0 (gate0)."""
     slot = COUNTER_OFFSET + SLOT * counter
-    mask = group_mask(group)
+    skip_slot = group_mask(group)
 
     def jcc8(opcode):
         pool.emit(bytes([opcode, 0]))
@@ -13072,12 +13097,12 @@ def emit_fn_gate(pool, counter, group, ret0=False):
     same = jcc8(0x74)
     pool.pool_rel32(b"\x89\x05", slot + gis.LAST_TICK)
     pool.pool_rel32(b"\xFF\x05", slot + gis.TICKS)
-    pool.pool_rel32(b"\x84\x05", mask)
+    pool.pool_rel32(b"\x80\x3D", skip_slot, trailing=b"\x00")
     skipped = jcc8(0x75)
     pool.pool_rel32(b"\xFF\x05", slot + gis.COUNTED)
     land(same)
     land(skipped)
-    pool.pool_rel32(b"\x84\x05", mask)                           # test [mask], al
+    pool.pool_rel32(b"\x80\x3D", skip_slot, trailing=b"\x00")
     pool.emit(b"\x58")                                           # pop rax
     run = jcc8(0x74)                                             # jz body
     if ret0:
@@ -13396,7 +13421,7 @@ def prove_join(dec, starts, sources, indirect, rva, block_lo):
 
 
 def emit_floor1(pool, ins, group, base, disp, temp):
-    """While the mask is set: [base + disp] = max([base + disp], 1.0). The
+    """While the group is active: [base + disp] = max([base + disp], 1.0). The
     flags are proven dead; temp is proven dead."""
     t = gmt.xmm_index(temp)
     b = {"rbx": 3, "rsi": 6, "rdi": 7, "rbp": 5}[base]
@@ -13404,7 +13429,7 @@ def emit_floor1(pool, ins, group, base, disp, temp):
 
     def mem(op):
         return b"\xF3\x0F" + bytes([op, 0x80 | (t << 3) | b]) + struct.pack("<i", disp)
-    pool.pool_rel32(b"\xF6\x05", group_mask(group), trailing=b"\xFF")   # test [mask], 0xFF
+    pool.pool_rel32(b"\x80\x3D", group_active(group), trailing=b"\x00")
     pool.emit(b"\x74\x00")                                                  # jz skip
     at = len(pool.code)
     pool.emit(mem(0x10))                                                    # movss xmmT, [b + d]
@@ -14727,7 +14752,7 @@ def main():
             if ins.mnemonic in ("and", "sub", "add", "dec"):
                 info["skip"] = bytes(ins.bytes)
             row["proof"] = ("its flags' one branch goes to %X with ZF=OF=SF=0; the field's "
-                            "decrement %X is a timer family's, whose mask it takes" % (
+                            "decrement %X is a timer family's, whose skip byte it mirrors" % (
                                 notyet_at, dec_at))
         elif kind == "notyetend":
             objreg, ended, why = prove_notyetend(dec, insns, idx, set(sources) | indirect, extra)
@@ -14782,10 +14807,10 @@ def main():
             if isinstance(extra, tuple):
                 info["quakefps"] = True
                 row["proof"] = "floor(fps/30)*15 stored at %X to B663D8: fps=30/60 from " \
-                    "the camera gate's stock context; original byte when mask=0; flags kept" % extra[2]
+                    "the camera gate's stock context; original byte when inactive; flags kept" % extra[2]
             else:
                 row["proof"] = "fps divisor for div at %X: 30 while this group's element+40 " \
-                    "counter at 23D789 is stock-paced; original byte when mask=0; flags kept" % extra
+                    "counter at 23D789 is stock-paced; original byte when inactive; flags kept" % extra
         elif kind == "stockpair":
             why = prove_stockpair(dec, strict_targets, ins, extra, group)
             if why:
@@ -14793,7 +14818,7 @@ def main():
                 continue
             row["proof"] = "7A81E8[(mode-1)] feeds only B663D0 at %X: immutable shipped " \
                 "pair selected by live shadow mode while camera gate is on; original " \
-                "table load when mask=0 or live mode unknown; flags kept" % extra[1]
+                "table load when inactive or live mode unknown; flags kept" % extra[1]
         elif kind == "mulflag":
             why = prove_mulflag(dec, strict_targets, ins, extra)
             if not why:
@@ -14811,6 +14836,14 @@ def main():
                 row["proof"] = why
                 continue
             row["proof"] = "divides by the mode byte loaded at %X; flags dead after" % extra
+        elif kind == "flipparity":
+            save, bypass = insns[idx + 1:idx + 3]
+            if bytes(save.bytes) != bytes.fromhex("48 89 74 24 30") or \
+                    bypass.mnemonic != "jne" or bypass.operands[0].imm != extra:
+                row["proof"] = "flipbook mode comparison or parity bypass changed"
+                continue
+            row["proof"] = "mode branch at %X; clear ZF while active at N=1 so the " \
+                           "original jne reaches %X after the stack save" % (bypass.address, extra)
         elif kind in ("count", "count2"):
             step = ins
             if extra == "up":
@@ -15084,15 +15117,18 @@ def main():
                 tr.emit_relocated(pool, i, None)
             elif d["kind"] == "notyett":
                 emit_probe(pool, d["probe"])
-                emit_count_gate(pool, i, d["skip"], d["flags"], d["counter"], d["group"],
-                                mask=group_timer_mask(d["group"]), flag_bytes=NOT_YET_FLAGS)
+                emit_count_gate(pool, i, d["skip"], d["flags"], d["counter"],
+                                group_timer_mask(d["group"]), flag_bytes=NOT_YET_FLAGS)
+            elif d["kind"] == "flipparity":
+                emit_probe(pool, d["probe"])
+                emit_flipbook_parity(pool, i, d["group"])
             elif d["kind"] in ("count", "countlast", "count2", "notyet", "notyetneg", "notyetb",
                                "smode"):
                 emit_probe(pool, d["probe"])
                 g = d["group"]
-                emit_count_gate(pool, i, d["skip"], d["flags"], d["counter"], g,
-                                last=d["kind"] == "countlast",
-                                mask=group_mask2(g) if d["kind"] == "count2" else None,
+                skip_slot = (group_skip_last(g) if d["kind"] == "countlast" else
+                             group_mask2(g) if d["kind"] == "count2" else group_mask(g))
+                emit_count_gate(pool, i, d["skip"], d["flags"], d["counter"], skip_slot,
                                 emit_step=(lambda p, i=i, g=g: emit_smode_step(p, i, g))
                                 if d["kind"] == "smode" else None,
                                 flag_bytes=NOT_YET_FLAGS if d["kind"] == "notyet" else
@@ -15227,16 +15263,22 @@ def main():
              "#pragma once", "#include <cstdint>", "",
              '#define WORLD_ANIMS_MAIN_SHA1 "%s"' % sha,
              "static const uint32_t kWorldFrameCounterRva = 0x%X;" % tr.FRAME_COUNTER,
-             "static const uint32_t kWorldGroupStride = %d;  // group g: uint8 mask at [g*8], "
-             "mask << 1 at [g*8+1], stock mode at [g*8+2], the timer families' mask "
+             "static const uint32_t kWorldGroupStride = %d;  // group g: uint8 skip at [g*8], "
+             "skip2 at [g*8+1], stock mode at [g*8+2], timer skip "
              "at [g*8+3] while it is on, float s at [g*8+4]" %
              GROUP_STRIDE,
              "static const uint32_t kWorldZeroOffset = 0x%X;  // float 0.0, then 1.0" %
              ZERO_OFFSET,
              "static const uint32_t kWorldLiveModeOffset = 0x%X;  // pointer to the live stock mode" %
              LIVE_MODE_OFFSET,
+             "static const uint32_t kWorldSkipLastOffset = 0x%X;  // uint8 last-tick skip per group" %
+             SKIP_LAST_OFFSET,
+             "static const uint32_t kWorldActiveOffset = 0x%X;  // uint8 paced state per group" %
+             ACTIVE_OFFSET,
              "static const uint32_t kWorldIntNOffset = 0x%X;  // uint32 N per group" %
              INTN_OFFSET,
+             "static const uint32_t kWorldPeriodIdOffset = 0x%X;  // uint32 stock period ID per group" %
+             PERIOD_ID_OFFSET,
              "static const uint32_t kWorldCounterOffset = 0x%X;  // {ticks, counted, last tick, "
              "passes}" % COUNTER_OFFSET,
              "static const uint32_t kWorldCounterStride = %d;" % SLOT,
@@ -15276,10 +15318,11 @@ def main():
              "// ticks while the motion does not loop (kWorldCalls; `temp` the object register),",
              "// 41 a div by the fps byte halved made by it times N, the divisor kept,",
              "// 42 a countdown's test read as not yet between the ticks the timer families",
-             "// skip (their mask, mirrored into the group's byte [g*8+3] while it is on),",
+             "// skip (mirrored into the group's byte [g*8+3] while it is on),",
              "// 43 an fps-byte input read as stock 30 (seconds) or 30/60 (quake duration)",
              "// while its counter family is on, 44 a quake factor from immutable shipped",
-             "// bits selected by live shadow mode while its camera update is paced",
+             "// bits selected by live shadow mode while its camera update is paced,",
+             "// 46 the flipbook's parity bypass while it uses the 30 Hz pulse",
              ""]
     for name, data in (("kWorldCode", pool.code), ("kWorldOrig", orig)):
         lines.append("static const uint8_t %s[] = {" % name)
