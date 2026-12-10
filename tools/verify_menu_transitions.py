@@ -159,11 +159,10 @@ def want_n(fps, mode, enabled, muted, shadow, hook, complete):
     return fps // (60 if mode == 1 else 30)
 
 
-def slot_value(img, const_rva, kind, n):
+def slot_value(img, const_rva, kind, s):
     k = struct.unpack_from("<f", img, const_rva)[0]
-    if n == 1:
+    if s == 1.0:
         return k
-    s = f32(1.0 / n)
     return f32(k * s) if kind == 0 else f32(math.pow(k, s))
 
 
@@ -177,7 +176,7 @@ def check_modes(path, hdr, img):
             problems.append("mode row %s: mask %s scale %s, want N=%d" % (args, r["mask"], r["scale"], n))
             continue
         for rva, const, _slot, kind in hdr["literals"]:
-            got, want = f32(float(r["slot%X" % rva])), slot_value(img, const, kind, n)
+            got, want = f32(float(r["slot%X" % rva])), slot_value(img, const, kind, f32(1.0 / n))
             # powf may round differently from Python's pow by one ulp
             if abs(fbits(got) - fbits(want)) > (1 if kind == 1 else 0):
                 problems.append("slot %X at N=%d is %r, want %r" % (rva, n, got, want))
@@ -434,6 +433,9 @@ def check_windows(img, patched_img, pool_for, hdr, rnd, states, broken):
                     emu = Emu(img if variant == "orig" else patched_img,
                               pool if variant == "patched" else None, seed=st["mem_seed"])
                     load_state(emu, st, fc)
+                    if variant == "patched":
+                        skip = int(not stock and broken != "count")
+                        emu.mu.mem_write(POOL + MASK_OFF, bytes([skip]))
                     if variant == "orig":
                         for site, kind, _t in sites:
                             ins = insns[site]
@@ -558,13 +560,11 @@ def build_image(img, hdr, pool_base, with_family, n, phase_sites, decay_sites, b
     return im, aux
 
 
-def pool_data(hdr, img, n, broken=None):
+def pool_data(hdr, img, s, broken=None):
     pool = relocated_pool(hdr, BASE, POOL)
-    s = f32(1.0 / n)
-    pool[MASK_OFF] = (n - 1) if broken != "count" else 0
     struct.pack_into("<f", pool, SCALE_OFF, s if broken != "scale" else 1.0)
     for rva, const, slot, kind in hdr["literals"]:
-        v = slot_value(img, const, kind, n)
+        v = slot_value(img, const, kind, s)
         if broken == "literal" and rva == 0x4397FC:
             v = struct.unpack_from("<f", img, const)[0]
         struct.pack_into("<f", pool, slot, v)
@@ -577,11 +577,12 @@ def pool_data(hdr, img, n, broken=None):
     return pool
 
 
-def run_phase(img, hdr, n, residue, phase, start, phase_sites, decay_sites, broken, cap=4000):
+def run_phase(img, hdr, n, residue, phase, start, phase_sites, decay_sites, broken, cap=4000, hz=None):
     """Ticks of one phase; returns the per-tick samples."""
     im, aux = build_image(img, hdr, POOL, n is not None, n or 1, phase_sites, decay_sites,
                           broken == "literal")
-    pool = pool_data(hdr, img, n, broken) if n is not None else None
+    s = f32(30.0 / hz if hz else 1.0 / (n or 1))
+    pool = pool_data(hdr, img, s, broken) if n is not None or hz else None
     emu = Emu(im, pool, aux)
     traps = cvec_traps(img, CVEC_CALLS)
     for i, (call, slot) in enumerate(traps.items()):
@@ -601,6 +602,9 @@ def run_phase(img, hdr, n, residue, phase, start, phase_sites, decay_sites, brok
     fn, obj, state_at, done = PHASES[phase]
     for tick in range(cap):
         emu.mu.mem_write(BASE + FC, struct.pack("<I", fc))
+        if pool is not None:
+            stock = (tick * 30) // hz != ((tick - 1) * 30) // hz if hz else not (fc & (n - 1))
+            emu.mu.mem_write(POOL + MASK_OFF, bytes([int(not stock and broken != "count")]))
         emu.call(fn, obj(T, PM))
         samples.append(SAMPLE[phase](emu, T, M, P, PM))
         fc += 1
@@ -765,7 +769,7 @@ def main():
     for rva, b in patched_bytes(hdr, BASE, POOL):
         if any(rva == w[0] for w in hdr["windows"]):
             im[rva:rva + len(b)] = b
-    wprob, wruns = check_windows(img, im, lambda n: pool_data(hdr, img, n, args.broken), hdr,
+    wprob, wruns = check_windows(img, im, lambda n: pool_data(hdr, img, f32(1.0 / n), args.broken), hdr,
                                  rnd, args.states, args.broken)
     problems += wprob
     print("2. windows: %d runs (%d windows x N=1,2,4 x %d states), %d problems"
@@ -779,6 +783,26 @@ def main():
     print("3. trajectories: %d runs, %d problems" % (truns, len(tprob)))
     for ln in trep:
         print("   " + ln)
+
+    # Pause-drop updates run on pulses. The scaled literal path runs
+    # continuously, so the fade tail should complete within one stock tick.
+    for hz in (144, 165):
+        stock = run_phase(img, hdr, None, 0, "drop", start_drop, phase_sites, decay_sites, None)
+        got = run_phase(img, hdr, 1, 0, "drop", start_drop, phase_sites, decay_sites,
+                        args.broken, hz=hz)
+        pulses = [x for i, x in enumerate(got) if i * 30 // hz != (i - 1) * 30 // hz]
+        if stock != pulses or any(x != got[i - 1] for i, x in enumerate(got)
+                                  if i and i * 30 // hz == (i - 1) * 30 // hz):
+            problems.append("variable pause drop differs from stock at %d Hz" % hz)
+        stock_tail = run_phase(img, hdr, None, 0, "fade tail", start_tail, phase_sites,
+                               decay_sites, None)
+        tail = run_phase(img, hdr, 1, 0, "fade tail", start_tail, phase_sites, decay_sites,
+                         args.broken, hz=hz)
+        want_first = f32(14.0 * f32(30.0 / hz))
+        if tail[0][0] != want_first or abs(len(tail) * 30.0 / hz - len(stock_tail)) > 1:
+            problems.append("variable fade-tail literal or duration differs at %d Hz" % hz)
+        print("4. %d Hz: %d drop pulses, fade tail %d ticks at s=%.9g"
+              % (hz, len(pulses), len(tail), f32(30.0 / hz)))
 
     for p in problems[:25]:
         print("   PROBLEM " + p)

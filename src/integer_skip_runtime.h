@@ -1,5 +1,5 @@
 // F1 UI prototype. Included once by dinput8_proxy.cpp after the shared tick hook.
-// The generated detours are installed once. Only the mask byte changes at run time.
+// The generated detours are installed once. The tick hook writes the skip byte before the game uses it.
 #include "integer_skips.h"
 
 static constexpr int kIsWindows = (int)(sizeof(kIntegerSkipWindows) / sizeof(kIntegerSkipWindows[0]));
@@ -8,9 +8,10 @@ static bool g_isReady = false;
 static int g_isKept = 0;
 static volatile LONG g_integerFixMuted = 0;
 static volatile LONG g_isMaskChanges = 0;  // every write that changed the mask or g_isOn
+static volatile uint8_t g_isMask = 0;
 static volatile LONG g_isOn = 0;  // the mask follows the stock context (not stock, muted, unknown)
 
-static void updateIntegerSkips() {
+static void updateIntegerSkips(uint32_t fc, bool dupFrame) {
     if (!g_isPool) {
         return;
     }
@@ -23,15 +24,16 @@ static void updateIntegerSkips() {
         uint8_t mode = *g_shadowMode;
         if (mode == 1 || mode == 2) {
             unsigned fps = g_fpsImmsFast ? 120u : 60u;
-            mask = (uint8_t)(fps / (mode == 1 ? 60u : 30u) - 1u);
-            on = 1;
+            mask = g_cfg.variableDt ? 1 : (uint8_t)(fps / (mode == 1 ? 60u : 30u) - 1u);
+            on = mode;
         }
     }
     // at 60 fps in a 60 Hz menu the mask is 0 both on and muted, so the
     // switch between them is a change too
     volatile uint8_t* m = g_isPool + kIntegerSkipMaskOffset;
-    if (*m != mask || g_isOn != on) {
-        *m = mask;
+    *m = g_cfg.variableDt ? on && (!g_frameClock.pulseCtx || dupFrame) : (fc & mask) != 0;
+    if (g_isMask != mask || g_isOn != on) {
+        g_isMask = mask;
         g_isOn = on;
         InterlockedIncrement(&g_isMaskChanges);
     }
@@ -95,13 +97,21 @@ static void measureIntegerSkips(LONGLONG now) {
         return;
     }
     const volatile uint32_t* c = (const volatile uint32_t*)(g_isPool + kIntegerSkipCounterOffset);
-    uint8_t mask = *(volatile uint8_t*)(g_isPool + kIntegerSkipMaskOffset);
+    uint8_t mask = g_isMask;
     bool on = g_isOn != 0;
     LONG changes = g_isMaskChanges;
     double secs = g_isPrevT ? (double)(now - g_isPrevT) / (double)g_qpcFreq : 0.0;
     bool steady = g_isPrevT && mask == g_isPrevMask && changes == g_isPrevChanges && secs > 0.5;
     unsigned n = (unsigned)mask + 1u;
     unsigned fps = g_fpsImmsFast ? 120u : 60u;
+    const bool variable = g_cfg.variableDt && on;
+    const unsigned contextHz = g_isOn == 1 ? 60u : 30u;
+    char cadence[16];
+    if (variable) {
+        snprintf(cadence, sizeof(cadence), "%u Hz pulses", contextHz);
+    } else {
+        snprintf(cadence, sizeof(cadence), "/%u", n);
+    }
     int live = 0, wrong = 0, traced = 0, strange = 0;
     double loE = 1e9, hiE = 0.0, loA = 1e9, hiA = 0.0;
     uint32_t badSite = 0, oddSite = 0;
@@ -122,7 +132,9 @@ static void measureIntegerSkips(LONGLONG now) {
             continue;
         }
         live++;
-        double es = e / secs, as = a / secs, want = (double)e / n;
+        const unsigned hz = kIntegerSkipSites[i].stockHz;
+        double es = e / secs, as = a / secs;
+        double want = variable ? hz * secs : (double)e / n;
         loE = es < loE ? es : loE;
         hiE = es > hiE ? es : hiE;
         loA = as < loA ? as : loA;
@@ -131,16 +143,15 @@ static void measureIntegerSkips(LONGLONG now) {
         // of e/N for a site run on every tick, and within one per burst for
         // a site run in bursts
         double slack = want * 0.05 > 2.0 ? want * 0.05 : 2.0;
-        if (fabs((double)a - want) > slack && !wrong++) {
+        if ((!variable || hz) && fabs((double)a - want) > slack && !wrong++) {
             badSite = kIntegerSkipSites[i].site;
             badGot = as;
             badWant = want / secs;
         }
         // the context, against the stock game's own record of this site
-        unsigned hz = kIntegerSkipSites[i].stockHz;
         if (on && hz) {
             traced++;
-            if (fps / hz != n && !strange++) {
+            if ((variable ? contextHz != hz : fps / hz != n) && !strange++) {
                 oddSite = kIntegerSkipSites[i].site;
                 oddHz = hz;
             }
@@ -159,7 +170,11 @@ static void measureIntegerSkips(LONGLONG now) {
         bu += (size_t)snprintf(bad, sizeof(bad), " | %d WRONG: %X %.1f/s, want %.1f", wrong,
                                badSite, badGot, badWant);
     }
-    if (strange && bu < sizeof(bad)) {
+    if (strange && variable && bu < sizeof(bad)) {
+        bu += (size_t)snprintf(bad + bu, sizeof(bad) - bu,
+                               " | %d CONTEXT: %X ran at %u Hz, stock trace %u Hz", strange,
+                               oddSite, contextHz, oddHz);
+    } else if (strange && bu < sizeof(bad)) {
         bu += (size_t)snprintf(bad + bu, sizeof(bad) - bu,
                                " | %d CONTEXT: %X ran /%u, stock trace %u Hz = /%u", strange,
                                oddSite, n, oddHz, fps / oddHz);
@@ -176,8 +191,8 @@ static void measureIntegerSkips(LONGLONG now) {
     const char* state = integerSkipState();
     char line[sizeof(g_isLine)];
     if (!live) {
-        snprintf(line, sizeof(line), "INTEGERS %s /%u | no counter ran in the last %.0f s", state,
-                 n, secs);
+        snprintf(line, sizeof(line), "INTEGERS %s %s | no counter ran in the last %.0f s", state,
+                 cadence, secs);
     } else {
         auto range = [](char* out, size_t sz, double lo, double hi) {
             if (hi - lo < 0.5) {
@@ -189,12 +204,12 @@ static void measureIntegerSkips(LONGLONG now) {
         char es[40], as[40];
         range(es, sizeof(es), loE, hiE);
         range(as, sizeof(as), loA, hiA);
-        snprintf(line, sizeof(line), "INTEGERS %s /%u | %d live: ran %s, counted %s%s", state, n,
+        snprintf(line, sizeof(line), "INTEGERS %s %s | %d live: ran %s, counted %s%s", state, cadence,
                  live, es, as, bad);
-        logf("integer skips: %.1f s, %s /%u, %d live, %d wrong, %d against the stock trace with"
+        logf("integer skips: %.1f s, %s %s, %d live, %d wrong, %d against the stock trace with"
              " %d context mismatch%s (site ticks ran>counted on per s, xK passes a tick in a"
              " loop):%s",
-             secs, state, n, live, wrong, traced, strange, strange == 1 ? "" : "es", sites);
+             secs, state, cadence, live, wrong, traced, strange, strange == 1 ? "" : "es", sites);
     }
     AcquireSRWLockExclusive(&g_isLineLock);
     memcpy(g_isLine, line, sizeof(line));
@@ -367,7 +382,7 @@ extern "C" __declspec(dllexport) int OkamiIntegerSkipSelfTest(const char* mainPa
             g_isReady = complete != 0;
             frameClockOnTick();
             fprintf(f, "%d,%d,%d,%d,%d,%d,%d,%u\n", fps, mode, enabled, muted,
-                    shadow, hook, complete, (unsigned)g_isPool[kIntegerSkipMaskOffset]);
+                    shadow, hook, complete, (unsigned)g_isMask);
         }
         fclose(f);
     } else fails++;
@@ -397,8 +412,8 @@ extern "C" __declspec(dllexport) int OkamiIntegerSkipSelfTest(const char* mainPa
         g_isReady = g_fcHooked = g_shadowOn = true;
         *g_shadowMode = 2;
         g_integerFixMuted = 0;
-        updateIntegerSkips();  // 120 fps, stock 30 Hz: /4
-        bool maskOk = g_isPool[kIntegerSkipMaskOffset] == 3;
+        updateIntegerSkips(3, false);  // 120 fps, stock 30 Hz: /4
+        bool maskOk = g_isMask == 3 && g_isPool[kIntegerSkipMaskOffset] == 1;
         LONGLONG t = 1000;
         measureIntegerSkips(t);
         int k0 = kIntegerSkipSites[0].counter, k1 = kIntegerSkipSites[1].counter;
@@ -421,11 +436,11 @@ extern "C" __declspec(dllexport) int OkamiIntegerSkipSelfTest(const char* mainPa
         // a 60 Hz menu opened and closed inside the interval: /2 and back to
         // /4, so the mask at the two ends agrees, and counts above ticks/4
         *g_shadowMode = 1;
-        updateIntegerSkips();
-        maskOk = maskOk && g_isPool[kIntegerSkipMaskOffset] == 1;
+        updateIntegerSkips(3, false);
+        maskOk = maskOk && g_isMask == 1 && g_isPool[kIntegerSkipMaskOffset] == 1;
         *g_shadowMode = 2;
-        updateIntegerSkips();
-        maskOk = maskOk && g_isPool[kIntegerSkipMaskOffset] == 3;
+        updateIntegerSkips(3, false);
+        maskOk = maskOk && g_isMask == 3 && g_isPool[kIntegerSkipMaskOffset] == 1;
         add(k0, 600, 158);
         t += 5 * g_qpcFreq;
         measureIntegerSkips(t);
@@ -466,7 +481,7 @@ extern "C" __declspec(dllexport) int OkamiIntegerSkipSelfTest(const char* mainPa
         // the shadow says 60: /2, an interval for the change, then that site
         // in its own context reads OK, held to the trace
         *g_shadowMode = 1;
-        updateIntegerSkips();
+        updateIntegerSkips(3, false);
         interval(k60, 600, 300);
         interval(k60, 600, 300);
         bool ctx60Ok = strstr(g_isLine, "INTEGERS on /2 | 1 live: ran 120.0/s, counted 60.0/s"
@@ -478,7 +493,7 @@ extern "C" __declspec(dllexport) int OkamiIntegerSkipSelfTest(const char* mainPa
         // At 60 fps in the 60 Hz menu the mask is 0 whether the family is on
         // or muted. On: /1 is still held to the trace (60 / 60 Hz = 1).
         g_fpsImmsFast = false;
-        updateIntegerSkips();
+        updateIntegerSkips(3, false);
         interval(k60, 300, 300);
         interval(k60, 300, 300);
         bool on1Ok = strstr(g_isLine, "INTEGERS on /1 | 1 live: ran 60.0/s, counted 60.0/s OK,"
@@ -487,7 +502,7 @@ extern "C" __declspec(dllexport) int OkamiIntegerSkipSelfTest(const char* mainPa
         // no verdict, and muted ones after it none either
         memcpy(kept, g_isLine, sizeof(kept));
         g_integerFixMuted = 1;
-        updateIntegerSkips();
+        updateIntegerSkips(3, false);
         bool maskStill = g_isPool[kIntegerSkipMaskOffset] == 0;
         interval(k60, 300, 300);
         bool muteKept = strcmp(kept, g_isLine) == 0;
@@ -498,7 +513,7 @@ extern "C" __declspec(dllexport) int OkamiIntegerSkipSelfTest(const char* mainPa
         g_integerFixMuted = 0;
         g_fpsImmsFast = true;
         *g_shadowMode = 2;
-        updateIntegerSkips();
+        updateIntegerSkips(3, false);
         fprintf(rep, "measure wrong: %s\nmeasure ok: %s\nmeasure dip kept: %s\n"
                      "measure again: %s\nmeasure a shrinking loop, per tick: %s\nmask: %s\n"
                      "measure context vs trace, 60 Hz site at /4: %s\n"

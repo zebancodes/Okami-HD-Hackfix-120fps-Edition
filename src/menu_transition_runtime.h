@@ -8,10 +8,8 @@
 // at startup with the game's other threads suspended. After that only the
 // pool's data changes, on the game thread in the per-tick hook, before the
 // tick's updates run:
-//   [kMenuMaskOffset]   the stock-tick mask, 0/1/3, as F1: a counter counts
-//                       and the drop's update runs only on ticks with
-//                       (frameCounter & mask) == 0;
-//   [kMenuScaleOffset]  s = 1/N, the share of a stock tick one tick is worth,
+//   [kMenuMaskOffset]   0 runs the counter or pause drop, 1 skips it;
+//   [kMenuScaleOffset]  s is the share of a stock tick one tick is worth,
 //                       which the scaled steps multiply by;
 //   the literal slots   K*s for a step, K**s for a factor.
 // N is fps / the stock context's rate (30, or 60 in the stock game's own 60 Hz
@@ -27,28 +25,12 @@ static constexpr int kMtWrites = kMtWindows + kMtLiterals;
 static uint8_t* g_mtPool = nullptr;
 static bool g_mtReady = false;
 static int g_mtKept = 0;
-static volatile LONG g_mtN = 1;          // ticks per stock tick the pool holds now
+static volatile LONG g_mtN = 1;          // fixed-mode ticks per stock tick
+static volatile bool g_mtPulsing = false;
 static float g_mtS = 1.0f;               // VariableDt: the s the pool holds now
 
-static void menuTransitionsApply(unsigned n) {
+static void menuTransitionsApply(float s) {
     volatile uint8_t* p = g_mtPool;
-    float s = 1.0f / (float)n;
-    p[kMenuMaskOffset] = (uint8_t)(n - 1);
-    *(volatile float*)(p + kMenuScaleOffset) = s;
-    for (const auto& l : kMenuLiterals) {
-        float k = *(const float*)(g_eng.main + l.constRva);
-        float v = n == 1 ? k : l.kind == 0 ? k * s : powf(k, s);
-        *(volatile float*)(p + l.slot) = v;
-    }
-    InterlockedExchange(&g_mtN, (LONG)n);
-}
-
-// VariableDt: s is the frame clock's share of a stock tick, any value. The
-// mask stays 0, every tick runs the update (the stock-tick cadence is not
-// this path's), and at s = 1 the slots hold the shipped constants exactly.
-static void menuTransitionsApplyVariable(float s) {
-    volatile uint8_t* p = g_mtPool;
-    p[kMenuMaskOffset] = 0;
     *(volatile float*)(p + kMenuScaleOffset) = s;
     for (const auto& l : kMenuLiterals) {
         float k = *(const float*)(g_eng.main + l.constRva);
@@ -58,29 +40,13 @@ static void menuTransitionsApplyVariable(float s) {
     g_mtS = s;
 }
 
-// s for this tick under VariableDt; 1 wherever menuTransitionsN() gives 1.
-static float menuTransitionsS() {
+static uint8_t menuTransitionMode() {
     if (!g_mtReady || !g_fcHooked || !g_cfg.fixMenuTransitions || g_cfg.passthrough ||
         !g_fps60 || g_phaseFixMuted || !g_shadowOn || !g_shadowMode) {
-        return 1.0f;
+        return 0;
     }
-    uint8_t mode = *g_shadowMode;
-    float s = mode == 1 ? g_frameClock.s60 : mode == 2 ? g_frameClock.s30 : 1.0f;
-    return s > 0.0f && s <= 4.0f ? s : 1.0f;  // past that, not a clock reading
-}
-
-// N for this tick: fps over the stock context's rate while the family is on.
-static unsigned menuTransitionsN() {
-    if (!g_mtReady || !g_fcHooked || !g_cfg.fixMenuTransitions || g_cfg.passthrough ||
-        !g_fps60 || g_phaseFixMuted || !g_shadowOn || !g_shadowMode) {
-        return 1;
-    }
-    uint8_t mode = *g_shadowMode;
-    if (mode != 1 && mode != 2) {
-        return 1;  // no stock context: leave the original code in charge
-    }
-    unsigned fps = g_fpsImmsFast ? 120u : 60u;
-    return fps / (mode == 1 ? 60u : 30u);
+    const uint8_t mode = *g_shadowMode;
+    return mode == 1 || mode == 2 ? mode : 0;
 }
 
 static const char* menuTransitionState() {
@@ -116,12 +82,14 @@ struct MtRecord {
     uint32_t ticks;      // ticks it took here
     uint32_t hz;         // ticks per second it ran at (game time)
     uint32_t stockHz;    // the stock context's rate at its start
+    double elapsed;     // measured seconds when hz is zero
 };
 struct MtTrack {
     bool on;
     uint32_t ticks, hz, stockHz, n;
     uint16_t stockTicks;
-    bool mixed;
+    bool mixed, pulsing;
+    double elapsed, lastDt;
 };
 static MtTrack g_mtTrack[MT_PHASES] = {};
 static MtRecord g_mtRing[16] = {};
@@ -180,6 +148,8 @@ static void mtBegin(MtTrack& t, uint16_t stockTicks, uint32_t hz, uint32_t stock
     t.n = n;
     t.stockTicks = stockTicks;
     t.mixed = false;
+    t.pulsing = g_mtPulsing;
+    t.elapsed = t.lastDt = 0.0;
 }
 static void mtEnd(MtTrack& t, MtPhase phase) {
     t.on = false;
@@ -191,6 +161,7 @@ static void mtEnd(MtTrack& t, MtPhase phase) {
     r.ticks = t.ticks;
     r.hz = t.hz;
     r.stockHz = t.stockHz;
+    r.elapsed = t.elapsed;
     MemoryBarrier();
     InterlockedIncrement(&g_mtRingHead);
 }
@@ -203,6 +174,9 @@ static void mtEnd(MtTrack& t, MtPhase phase) {
 template <typename F>
 static void mtStep(MtPhase phase, bool in, uint32_t hz, uint32_t stockHz, uint32_t n, F start) {
     MtTrack& t = g_mtTrack[phase];
+    if (t.on) {
+        t.elapsed += (hz == 0 && t.hz == 0) ? g_frameClock.dtSec : t.lastDt;
+    }
     if (in && !t.on) {
         mtBegin(t, start(), hz, stockHz, n);
     } else if (!in && t.on) {
@@ -210,7 +184,10 @@ static void mtStep(MtPhase phase, bool in, uint32_t hz, uint32_t stockHz, uint32
     }
     if (t.on) {
         t.ticks++;
-        if (t.hz != hz || t.stockHz != stockHz || t.n != n) t.mixed = true;
+        t.lastDt = hz ? 1.0 / hz : g_frameClock.dtSec;
+        if (t.hz != hz || t.stockHz != stockHz || t.n != n || t.pulsing != g_mtPulsing) {
+            t.mixed = true;
+        }
     }
 }
 
@@ -233,7 +210,7 @@ static const uint8_t* mtImagePointer(uint32_t rva, uint32_t size) {
 
 static void menuTransitionWatchOnTick() {
     if (!g_eng.main) return;
-    uint32_t hz = g_fps60 ? (g_fpsImmsFast ? 120u : 60u) : (stockModeByte() == 1 ? 60u : 30u);
+    uint32_t hz = g_cfg.variableDt && g_fps60 && !g_cfg.passthrough ? 0 : frameClockUHz(0);
     uint32_t stockHz = stockModeByte() == 1 ? 60u : 30u;
     uint32_t n = (uint32_t)g_mtN;
     const uint8_t* tr = mtImagePointer(kMtTransitionPtrRva, 0x40);
@@ -262,32 +239,39 @@ static void menuTransitionWatchOnTick() {
 }
 
 // From the per-tick hook: the pool's data, then the watch.
-static void updateMenuTransitions() {
+static void updateMenuTransitions(uint32_t fc, bool dupFrame) {
     if (g_mtPool) {
-        if (g_cfg.variableDt) {
-            float s = menuTransitionsS();
-            if (s != g_mtS) {
-                menuTransitionsApplyVariable(s);
-            }
-        } else {
-            unsigned n = menuTransitionsN();
-            if (n != (unsigned)g_mtN) {
-                menuTransitionsApply(n);
-            }
+        const uint8_t mode = menuTransitionMode();
+        const unsigned fps = g_fpsImmsFast ? 120u : 60u;
+        const bool variable = g_cfg.variableDt;
+        g_mtPulsing = variable && mode;
+        const unsigned n = !variable && mode ? fps / (mode == 1 ? 60u : 30u) : 1u;
+        const float s = variable && mode ? g_frameClock.sCtx : 1.0f / (float)n;
+        volatile uint8_t* p = g_mtPool;
+        p[kMenuMaskOffset] = variable
+            ? mode && (!g_frameClock.pulseCtx || dupFrame) : (fc & (n - 1)) != 0;
+        if (s != g_mtS) {
+            menuTransitionsApply(s);
+        }
+        if ((unsigned)g_mtN != n) {
+            InterlockedExchange(&g_mtN, (LONG)n);
         }
     }
-    menuTransitionWatchOnTick();
+    if (!g_cfg.variableDt || !dupFrame) {
+        menuTransitionWatchOnTick();
+    }
 }
 
 static void mtVerdict(const MtRecord& r, char* out, size_t n) {
-    double got = (double)r.ticks / r.hz, want = r.stockHz ? (double)r.stockTicks / r.stockHz : 0;
+    double got = r.hz ? (double)r.ticks / r.hz : r.elapsed;
+    double want = r.stockHz ? (double)r.stockTicks / r.stockHz : 0;
     if (!r.stockTicks || want <= 0) {
         snprintf(out, n, "%s %.2f s", kMtPhaseName[r.phase], got);
         return;
     }
     // one stock tick of slack: a phase starts on any tick, its first stock
     // tick may be up to N-1 ticks away
-    double slack = 1.0 / r.stockHz + 0.5 / r.hz;
+    double slack = 1.0 / r.stockHz + (r.ticks ? 0.5 * got / r.ticks : 0.0);
     const char* verdict = r.mixed ? "rate or context changed during it" : nullptr;
     char buf[48];
     if (!verdict) {
@@ -312,7 +296,8 @@ static void pollMenuTransitions(LONGLONG now) {
         char v[120];
         mtVerdict(r, v, sizeof(v));
         logf("menu transition: %s | %u ticks at %u/s, stock %u ticks at %u Hz | menus=%s /%ld",
-             v, r.ticks, r.hz, r.stockTicks, r.stockHz, menuTransitionState(), (long)g_mtN);
+             v, r.ticks, r.hz ? r.hz : (unsigned)(r.elapsed > 0 ? r.ticks / r.elapsed + 0.5 : 0),
+             r.stockTicks, r.stockHz, menuTransitionState(), (long)g_mtN);
         AcquireSRWLockExclusive(&g_mtLastLock);
         g_mtLast[r.phase] = r;
         g_mtLastAt[r.phase] = now;
@@ -324,7 +309,13 @@ static void pollMenuTransitions(LONGLONG now) {
 static bool menuOverlayLine(char* out, size_t n) {
     if (!g_cfg.fixMenuTransitions || g_cfg.passthrough) return false;
     LONGLONG now = qpc();
-    size_t u = (size_t)snprintf(out, n, "MENUS %s /%ld |", menuTransitionState(), (long)g_mtN);
+    char cadence[16];
+    if (g_mtPulsing) {
+        snprintf(cadence, sizeof(cadence), "%u Hz pulses", stockModeByte() == 1 ? 60u : 30u);
+    } else {
+        snprintf(cadence, sizeof(cadence), "/%ld", (long)g_mtN);
+    }
+    size_t u = (size_t)snprintf(out, n, "MENUS %s %s |", menuTransitionState(), cadence);
     bool any = false;
     AcquireSRWLockShared(&g_mtLastLock);
     for (int p = 0; p < MT_PHASES && u < n; p++) {
@@ -376,8 +367,9 @@ static void installMenuTransitions() {
     }
     // N = 1 before any jump exists: every stub is the original code
     g_mtPool = pool;
-    menuTransitionsApply(1);
-    g_mtS = 1.0f;
+    pool[kMenuMaskOffset] = 0;
+    menuTransitionsApply(1.0f);
+    g_mtN = 1;
     g_mtPool = nullptr;
     uint8_t jumps[kMtWindows][32];
     uint8_t disps[kMtLiterals][4];
@@ -507,7 +499,7 @@ extern "C" __declspec(dllexport) int OkamiMenuTransitionSelfTest(const char* mai
             g_mtReady = complete != 0;
             frameClockOnTick();
             fprintf(f, "%d,%d,%d,%d,%d,%d,%d,%u,%.9g", fps, mode, enabled, muted, shadow, hook,
-                    complete, (unsigned)g_mtPool[kMenuMaskOffset],
+                    complete, (unsigned)g_mtN - 1,
                     (double)*(float*)(g_mtPool + kMenuScaleOffset));
             for (const auto& l : kMenuLiterals) fprintf(f, ",%.9g", (double)*(float*)(g_mtPool + l.slot));
             fprintf(f, "\n");
@@ -523,7 +515,7 @@ extern "C" __declspec(dllexport) int OkamiMenuTransitionSelfTest(const char* mai
         fprintf(rep, "stock sims: slide(680) %u, drop(-514) %u, fade %u, tail %u: %s\n", slide, drop,
                 fade, tail, simOk ? "ok" : "FAIL");
         fails += !simOk;
-        MtRecord r = {MT_GLIDE, 0, 28, 112, 120, 30};
+        MtRecord r = {MT_GLIDE, 0, 28, 112, 120, 30, 0.0};
         char v[120];
         mtVerdict(r, v, sizeof(v));
         bool okOk = strcmp(v, "glide 0.93 s (stock 0.93) OK") == 0;
@@ -546,6 +538,33 @@ extern "C" __declspec(dllexport) int OkamiMenuTransitionSelfTest(const char* mai
     g_phaseFixMuted = 0;
     g_fps60 = 1;
     g_fpsImmsFast = true;
+    // The actual hook seeds a pulse at the requested rate. A second call
+    // with the same engine tick leaves the literals at that scale and skips.
+    const LONG previousTarget = g_targetHz;
+    g_cfg.variableDt = true;
+    for (LONG rate : {144L, 165L}) {
+        g_targetHz = rate;
+        frameTimeClockReset(g_frameClock);
+        const float scale = (float)(30.0 / rate);
+        frameClockOnTick();
+        bool ok = g_mtN == 1 && g_mtPool[kMenuMaskOffset] == 0 && g_mtS == scale;
+        for (const auto& l : kMenuLiterals) {
+            float k = *(const float*)(g_eng.main + l.constRva);
+            float want = l.kind == 0 ? k * scale : powf(k, scale);
+            ok &= *(const float*)(g_mtPool + l.slot) == want;
+        }
+        frameClockOnTick();
+        ok &= g_mtPool[kMenuMaskOffset] == 1 && g_mtS == scale;
+        g_phaseFixMuted = 1;
+        frameClockOnTick();
+        ok &= g_mtPool[kMenuMaskOffset] == 0 && g_mtS == 1.0f;
+        g_phaseFixMuted = 0;
+        fprintf(rep, "variable %ld Hz hook, literals, duplicate and mute: %s\n",
+                rate, ok ? "ok" : "FAIL");
+        fails += !ok;
+    }
+    g_cfg.variableDt = false;
+    g_targetHz = previousTarget;
     // Every failed write, including a failed undo, leaves what remains at N = 1.
     g_faultLoop = true;  // no protection change a write, no thread snapshot an install
     for (int rest = 0; rest <= 1; rest++) for (int k = 0; k < kMtWrites; k++) {

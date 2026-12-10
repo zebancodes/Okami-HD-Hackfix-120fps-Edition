@@ -30,7 +30,7 @@ generator proves every site against the binary before emitting it:
          ticks and bounces 3 times; scaled, 21 and 4. Its callers must not use
          a return value.
 
-Pool layout: [0] the stock-tick mask (0/1/3, as F1), [4] s as a float,
+Pool layout: [0] the skip byte (0 runs, 1 skips), [4] s as a float,
 [0x10] per-site counters {ticks, counted, last tick, passes} for the count
 and gatefn sites, [0x80] the literal slots, code from 0x100. All of it is data
 the runtime keeps from the stock context each tick; at N = 1 (30 fps, F9, the
@@ -537,12 +537,12 @@ def emit_fn_gate(pool, counter):
     same = jcc8(0x74)
     pool.pool_rel32(b"\x89\x05", slot + gis.LAST_TICK)
     pool.pool_rel32(b"\xFF\x05", slot + gis.TICKS)
-    pool.pool_rel32(b"\x84\x05", MASK_OFFSET)
+    pool.pool_rel32(b"\x80\x3D", MASK_OFFSET, trailing=b"\x00")
     skipped = jcc8(0x75)
     pool.pool_rel32(b"\xFF\x05", slot + gis.COUNTED)
     land(same)
     land(skipped)
-    pool.pool_rel32(b"\x84\x05", MASK_OFFSET)                    # test [mask], al
+    pool.pool_rel32(b"\x80\x3D", MASK_OFFSET, trailing=b"\x00")                    # cmp byte [skip], 0
     pool.emit(b"\x58")                                           # pop rax
     run = jcc8(0x74)                                             # jz body
     pool.emit(b"\xC3")                                           # ret: not a stock tick
@@ -754,7 +754,7 @@ def main():
              "#pragma once", "#include <cstdint>", "",
              '#define MENU_TRANSITIONS_MAIN_SHA1 "%s"' % sha,
              "static const uint32_t kMenuFrameCounterRva = 0x%X;" % tr.FRAME_COUNTER,
-             "static const uint32_t kMenuMaskOffset = 0x%X;   // uint8: 0/1/3, as F1" % MASK_OFFSET,
+             "static const uint32_t kMenuMaskOffset = 0x%X;   // uint8: 0 runs, 1 skips" % MASK_OFFSET,
              "static const uint32_t kMenuScaleOffset = 0x%X;  // float: 1/N" % SCALE_OFFSET,
              "static const uint32_t kMenuCounterOffset = 0x%X;  // {ticks, counted, last tick, passes}"
              % COUNTER_OFFSET,

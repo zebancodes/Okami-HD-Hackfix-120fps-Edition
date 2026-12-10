@@ -234,7 +234,7 @@ static void updateWorldAnims() {
         // notyett's gate: the timer families' mask (0 while they are off or
         // muted) while this group is on, so a countdown's zero test waits on
         // the very ticks their decrement skips
-        uint8_t tm = n > 1 && g_timerMask ? *g_timerMask : 0;
+        uint8_t tm = n > 1 ? g_timerLogicalMask : 0;
         if (g_waPool[kWorldGroupStride * g + 3] != tm) g_waPool[kWorldGroupStride * g + 3] = tm;
         // The stock context for repeat counters and camera quake inputs can change
         // with N unchanged (60 fps in play and 120 in a 60 Hz menu are both 2)

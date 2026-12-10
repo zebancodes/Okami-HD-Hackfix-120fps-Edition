@@ -12,13 +12,13 @@
 // instead of 10 and every sky change ran in a quarter of its time.
 //
 // src/day_clock.h (tools/gen_day_clock.py) retargets the two tail jumps at a
-// stub each: on a stock tick (frameCounter & mask == 0) it jumps on to the
+// stub each: on a tick with skip = 0 it jumps on to the
 // worker, otherwise it returns to the dispatcher as the worker would have
 // with nothing to do. The update itself still runs every tick, so its record
 // of the previous time stays one tick old and the event code that asks "did
 // the clock cross X since the last update" sees each crossing exactly once.
-// The mask is data (0 = every tick, the stock game): N - 1 for the stock
-// context's N, like F1's, and it follows the timer key like the frame clocks.
+// The tick hook writes the skip byte using the stock context. The gate
+// follows the timer key like the frame clocks.
 // tools/verify_day_clock.py proves it offline, running the real update under
 // Unicorn against the stock game's.
 //
@@ -31,7 +31,8 @@
 // each transition is timed from its start to its last step, against its steps
 // (and delay) at the stock rate. Both go on the overlay's third line.
 //
-// Both are timed in game time: ticks over the rate the game is configured to
+// Under VariableDt the watch uses elapsed seconds. In fixed modes it divides
+// ticks by the rate the game is configured to
 // tick at (the patched fps, or with the patch off the stock game's own). Real
 // seconds would judge the frame rate, not the fix: when the game falls short
 // of its rate, everything in it slows, stock or not. At the 30 ticks/s the game
@@ -67,9 +68,10 @@ static_assert(kDayRequestSite < kDcSites, "the requested jump's site");
 static uint8_t* g_dcPool = nullptr;
 static bool g_dcReady = false;
 static int g_dcKept = 0;
+static volatile uint8_t g_dcMask = 0;
 static volatile LONG g_dcMaskChanges = 0;  // every write that changed the mask
 
-static void updateDayClock() {
+static void updateDayClock(uint32_t fc, bool dupFrame) {
     if (!g_dcPool) {
         return;
     }
@@ -81,12 +83,13 @@ static void updateDayClock() {
         uint8_t mode = *g_shadowMode;
         if (mode == 1 || mode == 2) {
             unsigned fps = g_fpsImmsFast ? 120u : 60u;
-            mask = (uint8_t)(fps / (mode == 1 ? 60u : 30u) - 1u);
+            mask = g_cfg.variableDt ? 1 : (uint8_t)(fps / (mode == 1 ? 60u : 30u) - 1u);
         }
     }
     volatile uint8_t* m = g_dcPool + kDayMaskOffset;
-    if (*m != mask) {
-        *m = mask;
+    *m = g_cfg.variableDt ? mask && (!g_frameClock.pulseCtx || dupFrame) : (fc & mask) != 0;
+    if (g_dcMask != mask) {
+        g_dcMask = mask;
         InterlockedIncrement(&g_dcMaskChanges);
     }
 }
@@ -229,7 +232,7 @@ static void dayClockOnTick(LONGLONG now) {
     uint32_t dr = w.started ? req - w.req : 0;  // requests the last tick's update applied
     uint32_t before = w.prev;
     uint8_t ctx = stockModeByte();
-    uint32_t fps = frameClockUHz(0);  // the configured tick rate: patched fps, or stock's own
+    uint32_t fps = g_cfg.variableDt && g_fps60 && !g_cfg.passthrough ? 0 : frameClockUHz(0);
     if (w.started && (ctx != w.ctx || fps != w.fps)) {
         g_dwCtxChanges = g_dwCtxChanges + 1;
     }
@@ -368,14 +371,19 @@ static void dayHM(uint32_t v, char* out, size_t n) {
 // ticks takes at the stock 30 a second (at the event's speed): the playhead's
 // rate against its stock rate. On its own count, one request per stock tick.
 // Returns the stock duration in seconds (0 when the rate or context changed).
+static double dayLapsePlayheadRate(const DayLapse& l) {
+    const double elapsed = l.fps ? (double)l.pTicks / l.fps : l.secs;
+    return elapsed > 0.0 ? l.pAdv / elapsed : 0.0;
+}
+
 static double dayLapseVerdict(char* out, size_t n, const DayLapse& l) {
     char from[8], to[8];
     dayHM(l.from, from, sizeof(from));
     dayHM(l.to, to, sizeof(to));
-    double game = l.fps ? (double)l.ticks / l.fps : 0.0;
+    double game = l.fps ? (double)l.ticks / l.fps : l.secs;
     double stock = (double)l.reqs / l.hz;
     if (l.onPlayhead) {
-        double rate = l.pAdv / l.pTicks * l.fps;  // playhead units per game second
+        double rate = dayLapsePlayheadRate(l);  // playhead units per game second
         stock = game * rate / (kDayPlayheadStockRate * l.speed);
     }
     int u = snprintf(out, n, "time-lapse %s>%s ", from, to);
@@ -395,7 +403,7 @@ static void measureDayClock(LONGLONG now) {
         return;
     }
     LONG cur[4] = {g_dwTicks, g_dwSteps, g_dwJumps, g_dwReqs};
-    uint8_t mask = *(volatile uint8_t*)(g_dcPool + kDayMaskOffset);
+    uint8_t mask = g_dcMask;
     // with the patch off the mask stays 0, so the stock game's own context
     // changes are counted too: one interval must be one context
     LONG changes = g_dcMaskChanges + g_dwCtxChanges;
@@ -416,7 +424,13 @@ static void measureDayClock(LONGLONG now) {
     g_dcPrevChanges = changes;
     unsigned n = (unsigned)mask + 1u;
     unsigned hz = stockModeByte() == 1 ? 60u : 30u;
-    unsigned fps = frameClockUHz(0);  // the configured tick rate: patched fps, or stock's own
+    unsigned fps = g_cfg.variableDt && g_fps60 && !g_cfg.passthrough ? 0 : frameClockUHz(0);
+    char cadence[16];
+    if (g_cfg.variableDt && mask) {
+        snprintf(cadence, sizeof(cadence), "%u Hz pulses", hz);
+    } else {
+        snprintf(cadence, sizeof(cadence), "/%u", n);
+    }
     double stockMin = (double)kDayUnits / kDayStep / hz / 60.0;
     uint32_t v = *(const volatile uint32_t*)(g_eng.main + kDayClockRva);
     char hm[8];
@@ -428,11 +442,12 @@ static void measureDayClock(LONGLONG now) {
         snprintf(rate, sizeof(rate), "clock stopped here");
     } else if (dj || dq) {
         // someone set the time: this interval's rate means nothing
-    } else if ((uint64_t)ds * n + 2u * n < dt) {
+    } else if (fps && (uint64_t)ds * n + 2u * n < dt) {
         snprintf(rate, sizeof(rate), "clock ran %u of %u ticks", ds * n, dt);
     } else {
         // steps per second of game time: dt ticks are dt / fps game seconds
-        double minPerDay = (double)kDayUnits / ((double)ds * kDayStep * fps / dt) / 60.0;
+        double elapsed = fps ? (double)dt / fps : secs;
+        double minPerDay = (double)kDayUnits * elapsed / ((double)ds * kDayStep * 60.0);
         size_t u = dayVerdict(rate, sizeof(rate), minPerDay, stockMin, stockMin * 0.05, "%.1f",
                               " min/day");
         double tps = dt / secs;
@@ -443,12 +458,12 @@ static void measureDayClock(LONGLONG now) {
     }
     if (steady && (ds || dj || dq)) {
         const int r = 2 * kDayRequestSite;
-        logf("day clock: %.1f s, %s /%u, %s (clock %u, day %u), %u ticks (%.1f/s of %u):"
+        logf("day clock: %.1f s, %s %s, %s (clock %u, day %u), %u ticks (%.1f/s of %u):"
              " %u steps, %u requested, %u other; advance stub %.1f>%.1f/s, transition stub"
              " %.1f>%.1f/s, requests %.1f/s%s%s",
-             secs, dayClockState(), n, hm, v,
-             (unsigned)*(const volatile uint16_t*)(g_eng.main + kDayCountRva), dt, dt / secs, fps,
-             ds, dq, dj, sd[0] / secs, sd[1] / secs, sd[2] / secs, sd[3] / secs, sd[r] / secs,
+             secs, dayClockState(), cadence, hm, v,
+             (unsigned)*(const volatile uint16_t*)(g_eng.main + kDayCountRva), dt, dt / secs,
+             fps ? fps : (unsigned)(dt / secs + 0.5), ds, dq, dj, sd[0] / secs, sd[1] / secs, sd[2] / secs, sd[3] / secs, sd[r] / secs,
              rate[0] ? ": " : "", rate);
     }
     char event[sizeof(g_dcEvent)] = "";
@@ -457,7 +472,7 @@ static void measureDayClock(LONGLONG now) {
     if (readDayTransition(t, seq) && seq != g_dcTrSeen && seq) {
         g_dcTrSeen = seq;
         double stock = (double)(t.count + t.delay) / (double)t.hz;
-        double game = t.fps ? (double)t.ticks / (double)t.fps : 0.0;
+        double game = t.fps ? (double)t.ticks / t.fps : t.secs;
         int u = snprintf(event, sizeof(event), "sky change ");
         size_t at = u > 0 && (size_t)u < sizeof(event) ? (size_t)u : sizeof(event);
         if (t.steps != t.count) {
@@ -471,7 +486,9 @@ static void measureDayClock(LONGLONG now) {
             dayVerdict(event + at, sizeof(event) - at, game, stock, 2.5 / t.hz, "%.2f", " s");
         }
         logf("day clock: sky change of %u steps (+%u delay) at %u Hz stock, %u ticks at %u fps"
-             " (%.2f s real): %s", t.count, t.delay, t.hz, t.ticks, t.fps, t.secs, event + at);
+             " (%.2f s real): %s", t.count, t.delay, t.hz, t.ticks,
+             t.fps ? t.fps : (unsigned)(t.secs > 0 ? t.ticks / t.secs + 0.5 : 0),
+             t.secs, event + at);
     }
     // every time-lapse since the last interval, oldest first; one the game
     // thread has already overwritten (more than four in an interval) is lost
@@ -494,16 +511,17 @@ static void measureDayClock(LONGLONG now) {
             continue;  // overwritten while it was read
         }
         double stock = dayLapseVerdict(event, sizeof(event), l);
+        unsigned fps = l.fps ? l.fps : (unsigned)(l.secs > 0 ? l.ticks / l.secs + 0.5 : 0);
         if (l.onPlayhead) {
             logf("day clock: %s on the playhead: %u requests over %u ticks at %u fps (%.2f s real);"
                  " the playhead +%.1f on %u of them at speed %.2f, %.1f/s against the stock"
-                 " %.1f/s; stock %.2f s", event, l.reqs, l.ticks, l.fps, l.secs, l.pAdv,
-                 l.pTicks, l.speed, l.pAdv / l.pTicks * l.fps, kDayPlayheadStockRate * l.speed,
+                 " %.1f/s; stock %.2f s", event, l.reqs, l.ticks, fps, l.secs, l.pAdv,
+                 l.pTicks, l.speed, dayLapsePlayheadRate(l), kDayPlayheadStockRate * l.speed,
                  stock);
         } else {
             logf("day clock: %s on its own count: %u requests over %u ticks at %u fps (%.2f s real),"
                  " one a stock tick at %u Hz; stock %.2f s (the playhead +%.1f on %u of them)",
-                 event, l.reqs, l.ticks, l.fps, l.secs, l.hz, stock, l.pAdv, l.pTicks);
+                 event, l.reqs, l.ticks, fps, l.secs, l.hz, stock, l.pAdv, l.pTicks);
         }
     }
     AcquireSRWLockExclusive(&g_dcLock);
@@ -523,9 +541,14 @@ static bool dayOverlayLine(char* out, size_t n) {
     }
     char hm[8];
     dayHM(*(const volatile uint32_t*)(g_eng.main + kDayClockRva), hm, sizeof(hm));
+    char cadence[16];
+    if (g_cfg.variableDt && g_dcMask) {
+        snprintf(cadence, sizeof(cadence), "%u Hz pulses", stockModeByte() == 1 ? 60u : 30u);
+    } else {
+        snprintf(cadence, sizeof(cadence), "/%u", (unsigned)g_dcMask + 1u);
+    }
     AcquireSRWLockShared(&g_dcLock);
-    size_t u = (size_t)snprintf(out, n, "DAY %s /%u | %s | %s", dayClockState(),
-                                (unsigned)g_dcPool[kDayMaskOffset] + 1u, hm,
+    size_t u = (size_t)snprintf(out, n, "DAY %s %s | %s | %s", dayClockState(), cadence, hm,
                                 g_dcRate[0] ? g_dcRate : "measuring...");
     if (g_dcEvent[0] && u < n) {
         snprintf(out + u, n - u, " | %s", g_dcEvent);
@@ -678,7 +701,7 @@ extern "C" __declspec(dllexport) int OkamiDayClockSelfTest(const char* mainPath,
             g_dcReady = complete != 0;
             frameClockOnTick();
             fprintf(f, "%d,%d,%d,%d,%d,%d,%d,%u\n", fps, mode, enabled, muted, shadow, hook,
-                    complete, (unsigned)g_dcPool[kDayMaskOffset]);
+                    complete, (unsigned)g_dcMask);
         }
         fclose(f);
     } else fails++;
@@ -798,17 +821,17 @@ extern "C" __declspec(dllexport) int OkamiDayClockSelfTest(const char* mainPath,
             for (int i = 0; i < ticks; i++) {
                 fc++;
                 t += dtick;
-                updateDayClock();
+                updateDayClock(fc, false);
                 dayClockOnTick(t);
                 if (taskFirst) {
                     lapseTask();
                 }
-                uint8_t msk = g_dcPool[kDayMaskOffset];
+                bool skip = g_dcPool[kDayMaskOffset] != 0;
                 if (*reqFlag) {
                     *applied = *applied + 1;
                     *clock = *reqValue;
                     *reqFlag = 0;
-                } else if (stride ? fc % stride == 0 : (fc & msk) == 0) {
+                } else if (stride ? fc % stride == 0 : !skip) {
                     if (*count) {
                         if (*delay) {
                             *delay = *delay - 1;
@@ -849,8 +872,8 @@ extern "C" __declspec(dllexport) int OkamiDayClockSelfTest(const char* mainPath,
             }
             return l.onPlayhead;
         };
-        updateDayClock();
-        bool maskOk = g_dcPool[kDayMaskOffset] == 3;
+        updateDayClock(fc, false);
+        bool maskOk = g_dcMask == 3 && g_dcPool[kDayMaskOffset] == ((fc & 3) != 0);
         measureDayClock(t);
         run(600, true);
         measureDayClock(t);

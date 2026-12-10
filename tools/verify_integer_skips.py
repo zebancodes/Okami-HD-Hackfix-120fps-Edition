@@ -462,7 +462,8 @@ def main():
                                 problems.append("cannot seed boundary at main+%X" % window[0])
                                 continue
                             ref = m.run_window(st, window, sites, True, bool(residue))
-                            m.mu.mem_write(pool + hdr["mask"], bytes([0 if args.broken == "gate" else mask]))
+                            skip = 0 if args.broken == "gate" else int(bool(st["fc"] & mask))
+                            m.mu.mem_write(pool + hdr["mask"], bytes([skip]))
                             before = [counters(m, hdr, pool, s) for s in sites]
                             got = m.run_window(st, window, sites, False, False, patches[wi])
                             diff = vt.compare(ref, got, pool, pool + hdr["pool_size"])
@@ -512,6 +513,40 @@ def main():
             break
         if len(m.demand) > 256:
             m.reset_demand()
+    # 60 pulses in 144 ticks, with shorter gaps balancing the uneven
+    # 3 to 5 tick gaps. Repeating a frame must increase passes only.
+    window, sites = hdr["windows"][0], groups[0]
+    site = sites[0]
+    before = counters(m, hdr, pool, site)
+    gap_pattern = (3, 5, 2, 1, 1, 4, 2, 2, 2, 2)
+    pulse_ticks = {sum(gap_pattern[:i]) for i in range(len(gap_pattern))}
+    fcs = range(0x700000, 0x700000 + 144)
+    pulse_count = 0
+    for i, fc in enumerate(fcs):
+        pulse = i % sum(gap_pattern) in pulse_ticks
+        pulse_count += pulse
+        st = vt.random_state(rng)
+        st["fc"] = fc
+        for duplicate in (False, True):
+            skip = 0 if args.broken == "gate" else int(not pulse or duplicate)
+            m.mu.mem_write(pool + hdr["mask"], bytes([skip]))
+            ref = m.run_window(st, window, sites, True, not pulse or duplicate)
+            got = m.run_window(st, window, sites, False, False, patches[0])
+            c = counters(m, hdr, pool, site)
+            diff = vt.compare(ref, got, pool, pool + hdr["pool_size"])
+            if diff != [] or c != (before[0] + i + 1, before[1] + pulse_count, fc,
+                                    before[3] + i * 2 + 1 + duplicate):
+                problems.append("variable 60 Hz pulse at tick %d duplicate=%s: state or counters differ"
+                                % (i, duplicate))
+                break
+        else:
+            continue
+        break
+    else:
+        if pulse_count != 60:
+            problems.append("expected 60 pulses in 144 ticks")
+        print("variable cadence: %d ticks, %d pulses, gaps %s, repeat on every tick"
+              % (len(fcs), pulse_count, sorted(set(gap_pattern))))
     expected_sites = {s[1] for s in hdr["sites"]}
     if expected_sites - stock_sites:
         problems.append("counting paths not exercised: " + ", ".join(

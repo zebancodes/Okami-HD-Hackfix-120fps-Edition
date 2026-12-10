@@ -9,11 +9,10 @@ Static-only decisions await the same semantic review; ordered comparisons
 alone also describe menu cursors, so they must not become timing patches.
 
 The window/relocation engine is shared with gen_tracer. The generated pool
-has a private mask byte at offset 0 (0/1/3 for every tick/every second/every
-fourth tick). Runtime updates it from the stock context on the frame thread.
+has a private skip byte at offset 0 (0 runs, 1 skips). Runtime updates it from the stock context on the frame thread.
 Each stub preserves the incoming flags and rax around its gate. Only the
 counting instruction is conditional; all displaced surrounding instructions
-run unchanged. The whole pool is neutral while its mask is zero. Inside the
+run unchanged. The whole pool is neutral while its skip byte is zero. Inside the
 saved flags each stub also counts, per site, the ticks its step was reached on
 and the ticks it counted on (not passes: see emit_gate), for the in-game check.
 
@@ -35,7 +34,7 @@ ROOT = tr.ROOT
 DOCS = os.path.join(ROOT, "docs", "animation")
 OUT_H = os.path.join(ROOT, "src", "integer_skips.h")
 OUT_CSV = os.path.join(DOCS, "integer_skips.csv")
-# [0] the mask byte; [COUNTER_OFFSET + SLOT*i] four dwords per site for the
+# [0] the skip byte; [COUNTER_OFFSET + SLOT*i] four dwords per site for the
 # in-game check: the ticks its step was reached on, the ticks it counted on,
 # the frame counter at its last pass (what makes those ticks, not passes), and
 # every pass, for the log; code from CODE_OFFSET.
@@ -294,12 +293,12 @@ def emit_gate(pool, step, skip_bytes, flags, counter):
     same = jcc8(0x74)                                       # je gate: seen this tick
     pool.pool_rel32(b"\x89\x05", slot + LAST_TICK)          # mov [last], eax
     pool.pool_rel32(b"\xFF\x05", slot + TICKS)              # inc dword [ticks]
-    pool.pool_rel32(b"\x84\x05", MASK_OFFSET)               # test [mask], al
+    pool.pool_rel32(b"\x80\x3D", MASK_OFFSET, trailing=b"\x00")               # cmp byte [skip], 0
     skipped = jcc8(0x75)                                    # jnz gate
     pool.pool_rel32(b"\xFF\x05", slot + COUNTED)            # inc dword [counted]
     land(same)
     land(skipped)
-    pool.pool_rel32(b"\x84\x05", MASK_OFFSET)               # gate: test [mask], al
+    pool.pool_rel32(b"\x80\x3D", MASK_OFFSET, trailing=b"\x00")               # gate: cmp byte [skip], 0
     pool.emit(b"\x58\x0F\x85")                              # pop rax; jnz skip
     branch = len(pool.code)
     pool.emit(b"\0" * 4)

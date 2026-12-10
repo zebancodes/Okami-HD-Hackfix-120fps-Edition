@@ -338,12 +338,12 @@ def main():
         jumps[0] = bytes(j)
     if args.broken == "ret":
         s0 = h["sites"][0][2]
-        assert code[s0 + 33] == 0xC3
-        code[s0 + 33] = 0x90
+        assert code[s0 + 26] == 0xC3
+        code[s0 + 26] = 0x90
     if args.broken == "counter":
         s0 = h["sites"][0][2]
-        assert code[s0 + 22:s0 + 24] == b"\xFF\x05"
-        code[s0 + 22:s0 + 28] = b"\x90" * 6
+        assert code[s0 + 15:s0 + 17] == b"\xFF\x05"
+        code[s0 + 15:s0 + 21] = b"\x90" * 6
     if args.broken == "request":
         # the request's stub stops counting
         sr = next(s for _r, _t, s, role in h["sites"] if role == "request")
@@ -358,8 +358,10 @@ def main():
     xs = [180000, 270000, 900000, 990000, 1170000, 1260000, 1350000, 1440000, 1710000,
           1800000, 1707000, 1710000, 1709900]
 
-    def set_mask(n):
-        pat.mu.mem_write(pool + h["mask"], bytes([0 if args.broken == "gate" else n - 1]))
+    def patched_tick(fc, n=1, pulse=None, duplicate=False):
+        skip = bool(fc & (n - 1)) if pulse is None else not pulse or duplicate
+        pat.mu.mem_write(pool + h["mask"], bytes([0 if args.broken == "gate" else int(skip)]))
+        return pat.tick(fc)
 
     def expect_counters(before, visits_list, fcs, n):
         """Each tick that reached a tail jump enters its stub once; it runs the
@@ -398,7 +400,6 @@ def main():
         problems.append("the port of 4AF610 differs from the real function in %d cases" % port_bad)
 
     # ---- A: the gate open is the stock game --------------------------------
-    set_mask(1)
     paths = {}
     for k in range(args.states):
         st = random_state(rng, h)
@@ -406,7 +407,7 @@ def main():
         orig.set_state(st)
         pat.set_state(st)
         c0 = pat.counters()
-        ro, rp = orig.tick(fc), pat.tick(fc)
+        ro, rp = orig.tick(fc), patched_tick(fc)
         if orig.err or pat.err:
             problems.append("A%d: %s / %s" % (k, orig.err, pat.err))
             continue
@@ -435,7 +436,6 @@ def main():
             for r in range(n):
                 orig.set_state(st)
                 pat.set_state(st)
-                set_mask(n)
                 fc0 = (rng.getrandbits(30) * n + r) & 0xFFFFFFFF
                 had_count = struct.unpack_from("<H", st["ctrl"], h["count"])[0]
                 for g in range(args.groups):
@@ -445,7 +445,7 @@ def main():
                     c0, visits, fcs = pat.counters(), [], []
                     for s in range(n):
                         fc = fc0 + g * n + s
-                        pat.tick(fc)
+                        patched_tick(fc, n)
                         visits.append(pat.visits)
                         fcs.append(fc)
                         for i, x in enumerate(xs):
@@ -489,12 +489,11 @@ def main():
             st.update(ctrl=bytes(c), globals={}, frozen=0, player=True, grounded=True, hudq=0)
             orig.set_state(st)
             pat.set_state(st)
-            set_mask(n)
             fc0 = (rng.getrandbits(30) * n + r) & 0xFFFFFFFF
             for g in range(95):
                 orig.tick(g)
                 for s in range(n):
-                    pat.tick(fc0 + g * n + s)
+                    patched_tick(fc0 + g * n + s, n)
                 if orig.world() != pat.world() or orig.err or pat.err:
                     problems.append("B sky change N%d align %d: differs at group %d" % (n, r, g))
                     break
@@ -507,6 +506,36 @@ def main():
                 transitions_done += 1
     print("B. N=2,4: %d groups equal to stock, %d crossings each fired once in its group, "
           "%d transitions run to the end" % (groups_checked, crossings, transitions_done))
+
+    # Uneven 144 Hz / 30 Hz cadence: compare the whole update with
+    # the stock sequence after each pulse and through every skipped tick.
+    st = random_state(rng, h, jump_ok=False)
+    ctrl = bytearray(st["ctrl"])
+    struct.pack_into("<H", ctrl, h["count"], 12)
+    struct.pack_into("<I", ctrl, h["delay"], 2)
+    struct.pack_into("<I", ctrl, h["target"], st["clock"] + 15000)
+    st.update(ctrl=bytes(ctrl), globals={}, frozen=0, player=True, grounded=True, hudq=0)
+    orig.set_state(st)
+    pat.set_state(st)
+    pulses = 0
+    for i in range(144):
+        pulse = (i * 30) // 144 != ((i - 1) * 30) // 144
+        if pulse:
+            orig.tick(pulses)
+            pulses += 1
+        patched_tick(i + 1, pulse=pulse)
+        if orig.world() != pat.world() or orig.err or pat.err:
+            problems.append("variable day clock differs from stock after tick %d" % (i + 1))
+            break
+        if pulse:
+            before = pat.world()
+            patched_tick(i + 1, pulse=pulse, duplicate=True)
+            if pat.world() != before or pat.err:
+                problems.append("variable day clock repeats a pulse at tick %d" % (i + 1))
+                break
+    else:
+        print("variable cadence: %d pulses at 144 Hz, sky change and duplicate frames agree"
+              % pulses)
 
     # ---- C: a jump requested between stock ticks ----------------------------
     worst = 0
@@ -523,13 +552,12 @@ def main():
             for r in range(n):
                 orig.set_state(st)
                 pat.set_state(st)
-                set_mask(n)
                 fc0 = (rng.getrandbits(30) * n + r) & 0xFFFFFFFF
                 applied = pat.counters()[2 * req_site]
                 for g in range(16):
                     orig.tick(g)
                     for s in range(n):
-                        pat.tick(fc0 + g * n + s)
+                        patched_tick(fc0 + g * n + s, n)
                     d = (pat.world()[0] - orig.world()[0]) & 0xFFFFFFFF
                     if d > h["step"] or orig.err or pat.err:
                         problems.append("C N%d align %d group %d: patched clock %+d from stock" % (

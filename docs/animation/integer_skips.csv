@@ -1,20 +1,20 @@
 site,step,function,shape,trace_class,trace_context,decision,static_class,confidence,owners,status,reason,window,stub,width,flags,kind
 13A93D,13A938,13A930,counter,clock,30,patch,clock,strong,,selected,arithmetic flags overwritten before use,13A938,400,1,0,1
 14635C,14635C,146340,counter,unseen,,patch-static,clock,strong,cOptionCalibration,selected,"calibration +94 elapsed counter, reset after 300 ticks; arithmetic flags overwritten before use",14635C,450,4,0,0
-146A3A,146A3A,1468F0,counter,unseen,,patch-static,clock,strong,cOptionCalibration,selected,"calibration +94 elapsed counter, threshold/reset state machine; arithmetic flags overwritten before use",146A3A,4A0,4,0,0
-146A7D,146A7D,1468F0,counter,unseen,,patch-static,clock,strong,cOptionCalibration,selected,"calibration +94 elapsed counter, threshold/reset state machine; arithmetic flags overwritten before use",146A7D,4F0,4,0,0
-146B94,146B94,1468F0,counter,unseen,,patch-static,clock,strong,cOptionCalibration,selected,"calibration +94 elapsed counter, threshold/reset state machine; arithmetic flags overwritten before use",146B94,540,4,0,0
-146CFC,146CFC,146C00,counter,unseen,,patch-static,clock,strong,cOptionCalibration,selected,"calibration +94 elapsed counter, threshold/reset state machine; arithmetic flags overwritten before use",146CFC,590,4,0,0
-146E63,146E63,146C00,counter,unseen,,patch-static,clock,strong,cOptionCalibration,selected,"calibration +94 elapsed counter, threshold/reset state machine; arithmetic flags overwritten before use",146E63,5E0,4,0,0
+146A3A,146A3A,1468F0,counter,unseen,,patch-static,clock,strong,cOptionCalibration,selected,"calibration +94 elapsed counter, threshold/reset state machine; arithmetic flags overwritten before use",146A3A,4B0,4,0,0
+146A7D,146A7D,1468F0,counter,unseen,,patch-static,clock,strong,cOptionCalibration,selected,"calibration +94 elapsed counter, threshold/reset state machine; arithmetic flags overwritten before use",146A7D,510,4,0,0
+146B94,146B94,1468F0,counter,unseen,,patch-static,clock,strong,cOptionCalibration,selected,"calibration +94 elapsed counter, threshold/reset state machine; arithmetic flags overwritten before use",146B94,570,4,0,0
+146CFC,146CFC,146C00,counter,unseen,,patch-static,clock,strong,cOptionCalibration,selected,"calibration +94 elapsed counter, threshold/reset state machine; arithmetic flags overwritten before use",146CFC,5D0,4,0,0
+146E63,146E63,146C00,counter,unseen,,patch-static,clock,strong,cOptionCalibration,selected,"calibration +94 elapsed counter, threshold/reset state machine; arithmetic flags overwritten before use",146E63,630,4,0,0
 147776,14776D,147570,int-step,unseen,,patch-static,clock,strong,cOptionCalibration,refused,static-only clock needs semantic review,,,,,
-147D17,147D17,147B40,counter,unseen,,patch-static,clock,strong,cOptionControllerSelect,selected,"controller selection +8C timeout, limit 480 ticks; arithmetic flags overwritten before use",147D17,630,4,0,0
+147D17,147D17,147B40,counter,unseen,,patch-static,clock,strong,cOptionControllerSelect,selected,"controller selection +8C timeout, limit 480 ticks; arithmetic flags overwritten before use",147D17,690,4,0,0
 147FFF,147FFF,147FF0,counter,unseen,,patch-static,clock,strong,cOptionControllerSelect cOptionPairing,refused,static-only clock needs semantic review,,,,,
-1487ED,1487EA,1487D0,counter,unseen,,patch-static,clock,strong,cOptionControllerSetting,selected,"controller setting +90 guarded countdown, zero means finished; countdown not finished: 1487F3 jne",1487E8,680,4,1,1
+1487ED,1487EA,1487D0,counter,unseen,,patch-static,clock,strong,cOptionControllerSetting,selected,"controller setting +90 guarded countdown, zero means finished; countdown not finished: 1487F3 jne",1487E8,6F0,4,1,1
 1489C7,1489BE,1487D0,counter,unseen,,exclude,state,strong,cOptionControllerSetting,refused,classification decision exclude,,,,,
 1489DB,1489DB,1487D0,counter,untraced,,exclude,state,strong,cOptionControllerSetting,refused,classification decision exclude,,,,,
 1493E6,1493E6,1492B0,counter,unseen,,patch-static,clock,strong,cOptionHelp,refused,static-only clock needs semantic review,,,,,
 149411,149411,1492B0,counter,unseen,,patch-static,clock,strong,cOptionHelp,refused,static-only clock needs semantic review,,,,,
-149941,149941,149770,counter,unseen,,patch-static,clock,strong,cOptionPairing,selected,controller pairing +8C timeout against configured tick limit; arithmetic flags overwritten before use,149941,6E0,4,0,0
+149941,149941,149770,counter,unseen,,patch-static,clock,strong,cOptionPairing,selected,controller pairing +8C timeout against configured tick limit; arithmetic flags overwritten before use,149941,750,4,0,0
 14B3A4,14B3A2,14B2A0,counter,unseen,,patch-static,clock,strong,cOptionScreenSetting,refused,static-only clock needs semantic review,,,,,
 14B447,14B445,14B2A0,counter,unseen,,patch-static,clock,strong,cOptionScreenSetting,refused,static-only clock needs semantic review,,,,,
 14C3FC,14C3F3,14C220,counter,unseen,,exclude,state,strong,cOptionScreenSetting,refused,classification decision exclude,,,,,
@@ -57,13 +57,13 @@ site,step,function,shape,trace_class,trace_context,decision,static_class,confide
 1BE967,1BE967,1BE750,counter,unseen,,patch-static,clock,strong,cMcLoad cMcSave,refused,static-only clock needs semantic review,,,,,
 1BEA4D,1BEA4B,1BE750,counter,unseen,,patch-static,clock,strong,cMcLoad cMcSave,refused,static-only clock needs semantic review,,,,,
 1BEA55,1BEA55,1BE750,counter,unseen,,patch-static,clock,strong,cMcLoad cMcSave,refused,static-only clock needs semantic review,,,,,
-1BEC4F,1BEC4F,1BEB90,counter,clock,60,patch,clock,strong,cMcLoad cMcSave,selected,arithmetic flags overwritten before use,1BEC4F,730,4,0,0
+1BEC4F,1BEC4F,1BEB90,counter,clock,60,patch,clock,strong,cMcLoad cMcSave,selected,arithmetic flags overwritten before use,1BEC4F,7B0,4,0,0
 1BF1F2,1BF1F2,1BF1D0,counter,unseen,,review,unknown,,cMcLoad cMcSave,refused,classification decision review,,,,,
 1BF4B0,1BF4B0,1BF490,counter,unseen,,review,unknown,,cMcLoad cMcSave,refused,classification decision review,,,,,
 1C1FD0,1C1FD0,1C1FB0,counter,event,60,exclude,unknown,,cMcLoad,refused,classification decision exclude,,,,,
 1C3887,1C3887,1C3870,counter,event,60,exclude,pointer,strong,cMcSave,refused,classification decision exclude,,,,,
-1C44C0,1C44C0,1C44A0,counter,clock,60,patch,unknown,,cMcSave,selected,arithmetic flags overwritten before use,1C44C0,780,4,0,0
-1C5001,1C4FFF,1C4FA0,counter,gated-clock,60,patch,clock,strong,cMcAction,selected,arithmetic flags overwritten before use,1C4FFB,7D0,4,0,1
+1C44C0,1C44C0,1C44A0,counter,clock,60,patch,unknown,,cMcSave,selected,arithmetic flags overwritten before use,1C44C0,810,4,0,0
+1C5001,1C4FFF,1C4FA0,counter,gated-clock,60,patch,clock,strong,cMcAction,selected,arithmetic flags overwritten before use,1C4FFB,870,4,0,1
 20DC63,20DC63,20DB80,counter,unseen,,review,clock,weak,,refused,classification decision review,,,,,
 3ECA47,3ECA45,3EC840,counter,clock,30,patch,clock,strong,,refused,old counting register not proven to load the same field,,,,,
 3F0FD8,3F0FD8,3F0F90,counter,event,30,exclude,state,strong,,refused,classification decision exclude,,,,,
@@ -76,7 +76,7 @@ site,step,function,shape,trace_class,trace_context,decision,static_class,confide
 3F66C0,3F66BD,3F6660,counter,clock,30,patch,clock,strong,cCockBase,refused,old counting register not proven to load the same field,,,,,
 3F6AA1,3F6AA1,3F69F0,int-expr,event,30,exclude,unknown,,cCockBattleResult,refused,classification decision exclude,,,,,
 3F6B62,3F6B62,3F69F0,int-expr,unseen,,review,unknown,,cCockBattleResult,refused,classification decision review,,,,,
-3F7544,3F7544,3F7480,counter,clock,30,patch,clock,strong,cCockBattleResult,selected,arithmetic flags overwritten before use,3F7544,830,4,0,0
+3F7544,3F7544,3F7480,counter,clock,30,patch,clock,strong,cCockBattleResult,selected,arithmetic flags overwritten before use,3F7544,8D0,4,0,0
 3F77ED,3F77ED,3F7610,counter,unseen,,exclude,state,strong,cCockBattleResult,refused,classification decision exclude,,,,,
 3F7BC1,3F7BC1,3F7610,int-step,unseen,,exclude,state,strong,cCockBattleResult,refused,classification decision exclude,,,,,
 3F8589,3F8583,3F7610,counter,unseen,,exclude,state,strong,cCockBattleResult,refused,classification decision exclude,,,,,
@@ -100,19 +100,19 @@ site,step,function,shape,trace_class,trace_context,decision,static_class,confide
 3F922F,3F922D,3F8740,counter,unseen,,exclude,state,strong,cCockBattleResult,refused,classification decision exclude,,,,,
 3F96E6,3F96E6,3F9280,counter,unseen,,exclude,state,strong,cCockBattleResult,refused,classification decision exclude,,,,,
 3F972D,3F972D,3F9280,counter,event,30,exclude,state,medium,cCockBattleResult,refused,classification decision exclude,,,,,
-3F97A1,3F97A1,3F9750,counter,clock,30,patch,clock,strong,cCockBattleResult,selected,arithmetic flags overwritten before use,3F97A1,880,2,0,0
+3F97A1,3F97A1,3F9750,counter,clock,30,patch,clock,strong,cCockBattleResult,selected,arithmetic flags overwritten before use,3F97A1,930,2,0,0
 3F97E7,3F97E7,3F9750,counter,event,30,exclude,state,medium,cCockBattleResult,refused,classification decision exclude,,,,,
 3F98AE,3F98AE,3F9800,counter,unseen,,patch-static,clock,strong,cCockBattleResult,refused,static-only clock needs semantic review,,,,,
 3F99D4,3F99CC,3F9800,counter,unseen,,exclude,state,strong,cCockBattleResult,refused,classification decision exclude,,,,,
-3F9A8E,3F9A8E,3F99E0,counter,clock,30,patch,clock,strong,cCockBattleResult,selected,countdown not finished: 3F9A96 jns,3F9A8E,8D0,2,1,0
+3F9A8E,3F9A8E,3F99E0,counter,clock,30,patch,clock,strong,cCockBattleResult,selected,countdown not finished: 3F9A96 jns,3F9A8E,990,2,1,0
 3F9BC5,3F9BBD,3F99E0,counter,event,30,exclude,state,strong,cCockBattleResult,refused,classification decision exclude,,,,,
-3F9D26,3F9D26,3F9D10,counter,clock,30,patch,clock,strong,cCockBattleResult,selected,arithmetic flags overwritten before use,3F9D26,930,2,0,0
+3F9D26,3F9D26,3F9D10,counter,clock,30,patch,clock,strong,cCockBattleResult,selected,arithmetic flags overwritten before use,3F9D26,9F0,2,0,0
 3F9D9F,3F9D9F,3F9D10,counter,unseen,,exclude,state,medium,cCockBattleResult,refused,classification decision exclude,,,,,
 3F9DBC,3F9DBC,3F9D10,counter,unseen,,exclude,state,medium,cCockBattleResult,refused,classification decision exclude,,,,,
 3F9E12,3F9E12,3F9D10,counter,event,30,exclude,state,medium,cCockBattleResult,refused,classification decision exclude,,,,,
 3F9E42,3F9E42,3F9D10,counter,unseen,,exclude,state,medium,cCockBattleResult,refused,classification decision exclude,,,,,
 3F9E5E,3F9E5E,3F9D10,counter,event,30,exclude,state,medium,cCockBattleResult,refused,classification decision exclude,,,,,
-3FA8D4,3FA8D4,3FA8A0,counter,gated-clock,30,patch,clock,strong,cCockCombo,selected,countdown not finished: 3FA8D9 jns,3FA8D4,980,2,1,0
+3FA8D4,3FA8D4,3FA8A0,counter,gated-clock,30,patch,clock,strong,cCockCombo,selected,countdown not finished: 3FA8D9 jns,3FA8D4,A50,2,1,0
 3FAB2D,3FAB2D,3FAB00,counter,gated-clock,30,patch,clock,strong,cCockCombo,refused,"cycle count gated by phase +74, already scaled at 3FAB17",,,,,
 3FAE87,3FAE87,3FAE00,int-step,unseen,,patch-static,clock,strong,cCockCompas,refused,static-only clock needs semantic review,,,,,
 3FAE8B,3FAE8B,3FAE00,int-step,unseen,,patch-static,clock,strong,cCockCompas,refused,static-only clock needs semantic review,,,,,
@@ -130,13 +130,13 @@ site,step,function,shape,trace_class,trace_context,decision,static_class,confide
 3FAEDB,3FAEDB,3FAE00,int-step,unseen,,patch-static,clock,strong,cCockCompas,refused,static-only clock needs semantic review,,,,,
 3FAEDF,3FAEDF,3FAE00,int-step,unseen,,patch-static,clock,strong,cCockCompas,refused,static-only clock needs semantic review,,,,,
 3FAEE3,3FAEE3,3FAE00,int-step,unseen,,patch-static,clock,strong,cCockCompas,refused,static-only clock needs semantic review,,,,,
-3FC00F,3FC00D,3FBE70,counter,clock,30,patch,clock,strong,cCockEmLifeGauge,selected,arithmetic flags overwritten before use,3FC009,9E0,1,0,1
-3FC06B,3FC068,3FBE70,counter,clock,30,patch,clock,strong,cCockEmLifeGauge,selected,arithmetic flags overwritten before use,3FC063,A40,2,0,1
+3FC00F,3FC00D,3FBE70,counter,clock,30,patch,clock,strong,cCockEmLifeGauge,selected,arithmetic flags overwritten before use,3FC009,AB0,1,0,1
+3FC06B,3FC068,3FBE70,counter,clock,30,patch,clock,strong,cCockEmLifeGauge,selected,arithmetic flags overwritten before use,3FC063,B10,2,0,1
 3FC45B,3FC45B,3FC430,counter,clock,both,patch,clock,strong,cCockEventEdge,refused,fade siblings 3FC467/3FC46D need one rate; 3FC46D has no safe window,,,,,
 3FC467,3FC467,3FC430,counter,unseen,,patch-static,clock,strong,cCockEventEdge,refused,fade siblings 3FC45B/3FC46D need one rate; 3FC46D has no safe window,,,,,
 3FC46D,3FC46D,3FC430,counter,untraced,,patch-static,clock,strong,cCockEventEdge,refused,fade siblings need one rate; this increment has no safe window,,,,,
 3FCA2B,3FCA2B,3FC9F0,counter,untraced,,exclude,state,strong,cCockFudeWnd,refused,classification decision exclude,,,,,
-3FCACB,3FCACB,3FCA40,counter,clock,30,patch,clock,strong,cCockFudeWnd,selected,arithmetic flags overwritten before use,3FCACB,AA0,1,0,0
+3FCACB,3FCACB,3FCA40,counter,clock,30,patch,clock,strong,cCockFudeWnd,selected,arithmetic flags overwritten before use,3FCACB,B70,1,0,0
 3FCBDC,3FCBDC,3FCB00,counter,untraced,,review,unknown,,cCockFudeWnd,refused,classification decision review,,,,,
 3FCE4E,3FCE4E,3FCC40,counter,unseen,,patch-static,clock,strong,cCockGameOver,refused,static-only clock needs semantic review,,,,,
 3FCE65,3FCE59,3FCC40,counter,unseen,,exclude,state,strong,cCockGameOver,refused,classification decision exclude,,,,,
@@ -157,11 +157,11 @@ site,step,function,shape,trace_class,trace_context,decision,static_class,confide
 3FD8E8,3FD8E8,3FD760,counter,gated-clock,30,review,state,strong,,refused,classification decision review,,,,,
 3FDB53,3FDB53,3FDB40,counter,clock,30,patch,unknown,,cCockHappyPoint,refused,HappyPoint credit loop lasts unpatched queue countdown 3FE1F0; defer whole queue,,,,,
 3FDB5D,3FDB59,3FDB40,counter,clock,30,patch,clock,strong,cCockHappyPoint,refused,HappyPoint remaining budget shares the unpatched queue countdown 3FE1F0,,,,,
-3FDBCF,3FDBCC,3FDBA0,counter,clock,30,patch,clock,strong,cCockHappyPoint,selected,arithmetic flags overwritten before use,3FDBCA,B00,2,0,1
-3FDBD8,3FDBD8,3FDBA0,counter,clock,both,patch,clock,strong,cCockHappyPoint,selected,countdown not finished: 3FDBE0 jns,3FDBD8,B60,2,1,0
+3FDBCF,3FDBCC,3FDBA0,counter,clock,30,patch,clock,strong,cCockHappyPoint,selected,arithmetic flags overwritten before use,3FDBCA,BD0,2,0,1
+3FDBD8,3FDBD8,3FDBA0,counter,clock,both,patch,clock,strong,cCockHappyPoint,selected,countdown not finished: 3FDBE0 jns,3FDBD8,C30,2,1,0
 3FE1F0,3FE1ED,3FE1C0,counter,clock,30,patch,clock,strong,cCockHappyPoint,refused,zero completion at 3FE1F4 repeats HappyPoint credit while count is held,,,,,
 3FE1F9,3FE1F9,3FE1C0,int-expr,event,30,exclude,unknown,,cCockHappyPoint,refused,classification decision exclude,,,,,
-3FE356,3FE353,3FE260,counter,clock,30,patch,clock,strong,cCockInkGauge,selected,arithmetic flags overwritten before use,3FE351,BC0,2,0,1
+3FE356,3FE353,3FE260,counter,clock,30,patch,clock,strong,cCockInkGauge,selected,arithmetic flags overwritten before use,3FE351,C90,2,0,1
 3FE52A,3FE52A,3FE260,counter,unseen,,patch-static,clock,strong,cCockInkGauge,refused,static-only clock needs semantic review,,,,,
 3FE9BC,3FE9B9,3FE5D0,int-step,unseen,,patch-static,clock,strong,cCockInkGauge,refused,static-only clock needs semantic review,,,,,
 3FE9D2,3FE9C8,3FE5D0,counter,unseen,,exclude,state,strong,cCockInkGauge,refused,classification decision exclude,,,,,
@@ -177,23 +177,23 @@ site,step,function,shape,trace_class,trace_context,decision,static_class,confide
 3FEC77,3FEC77,3FE5D0,counter,unseen,,patch-static,clock,strong,cCockInkGauge,refused,static-only clock needs semantic review,,,,,
 3FF7C7,3FF7C7,3FF720,counter,unseen,,patch-static,clock,strong,cCockLifeGauge,refused,static-only clock needs semantic review,,,,,
 3FF869,3FF869,3FF720,counter,unseen,,patch-static,clock,strong,cCockLifeGauge,refused,static-only clock needs semantic review,,,,,
-3FF960,3FF960,3FF720,counter,clock,both,patch,clock,strong,cCockLifeGauge,selected,countdown not finished: 3FF965 jns,3FF960,C20,2,1,0
+3FF960,3FF960,3FF720,counter,clock,both,patch,clock,strong,cCockLifeGauge,selected,countdown not finished: 3FF965 jns,3FF960,CF0,2,1,0
 3FFC39,3FFC36,3FFA00,counter,unseen,,patch-static,clock,medium,cCockLifeGauge,refused,static-only clock needs semantic review,,,,,
 4004F1,4004EE,4003D0,counter,unseen,,patch-static,clock,strong,cCockLoading,refused,"loading minigame reward count, advanced by input judgement",,,,,
 40059A,40059A,4003D0,counter,gated-clock,30,patch,clock,strong,cCockLoading,refused,"loading dot increment already gated by F5 H(10,0) at 4003E0",,,,,
 4006CA,4006CA,4005E0,counter,unseen,,exclude,state,strong,cCockLoading,refused,classification decision exclude,,,,,
 4006E5,4006E3,4005E0,counter,unseen,,patch-static,clock,strong,cCockLoading,refused,"loading minigame reward count, advanced by input judgement",,,,,
-401A15,401A15,401980,counter,clock,30,patch,clock,strong,cCockMap,selected,countdown not finished: 401A22 jns,401A15,C80,2,1,0
+401A15,401A15,401980,counter,clock,30,patch,clock,strong,cCockMap,selected,countdown not finished: 401A22 jns,401A15,D50,2,1,0
 401D51,401D51,401B60,counter,event,30,exclude,state,medium,cCockMap,refused,classification decision exclude,,,,,
 4020AB,4020AB,401EB0,counter,event,30,exclude,unknown,,cCockMap,refused,classification decision exclude,,,,,
 4022BA,4022B2,4022A0,counter,clock,both,patch,clock,strong,cCockMapTitle,refused,post-count equality at 4022D2 repeats map-title setup while 120 is held,,,,,
 402BE4,402BE2,402B00,int-expr,clock,30,patch,clock,strong,cCockMoney,refused,variable step needs provenance review,,,,,
-402BEB,402BEB,402B00,counter,clock,30,patch,clock,strong,cCockMoney,selected,countdown not finished: 402BF2 jns,402BEB,CE0,4,1,0
-40436B,40436B,404250,counter,gated-clock,30,patch,clock,strong,,selected,countdown not finished: 404378 jns,40436B,D40,2,1,0
+402BEB,402BEB,402B00,counter,clock,30,patch,clock,strong,cCockMoney,selected,countdown not finished: 402BF2 jns,402BEB,DB0,4,1,0
+40436B,40436B,404250,counter,gated-clock,30,patch,clock,strong,,selected,countdown not finished: 404378 jns,40436B,E10,2,1,0
 40437A,40437A,404250,counter,event,30,exclude,state,strong,,refused,classification decision exclude,,,,,
 40524C,405243,405210,counter,unseen,,patch-static,clock,strong,cCockRemain,refused,static-only clock needs semantic review,,,,,
 406D0E,406D0E,406BC0,counter,clock,both,patch,clock,strong,cCockStamp,refused,count controls unscaled 0.7 decay at 406D25; coordinate decay first,,,,,
-4070CE,4070CE,407010,counter,clock,30,patch,clock,strong,cCockStomachGauge,selected,countdown not finished: 4070D3 jns,4070CE,DA0,2,1,0
+4070CE,4070CE,407010,counter,clock,30,patch,clock,strong,cCockStomachGauge,selected,countdown not finished: 4070D3 jns,4070CE,E70,2,1,0
 407AD0,407AD0,407AD0,int-expr,unseen,,patch-static,clock,strong,,refused,static-only clock needs semantic review,,,,,
 407B92,407B90,407B00,counter,unseen,,patch-static,clock,strong,cCockTimer,refused,static-only clock needs semantic review,,,,,
 409182,409182,409070,counter,unseen,,patch-static,clock,strong,cOption cOptionEx,refused,static-only clock needs semantic review,,,,,
@@ -222,17 +222,17 @@ site,step,function,shape,trace_class,trace_context,decision,static_class,confide
 4112AD,4112AA,4111D0,counter,unseen,,patch-static,clock,strong,cSSScroll cSubScrFilesSinan cSubScrFilesStory,refused,static-only clock needs semantic review,,,,,
 411479,411476,4113A0,counter,unseen,,patch-static,clock,strong,cSSScroll cSubScrFilesSinan cSubScrFilesStory,refused,static-only clock needs semantic review,,,,,
 4116EF,4116EC,411570,counter,clock,60,patch,clock,weak,cSSScroll cSubScrFilesSinan cSubScrFilesStory,refused,old-value completion at 4116F5 needs state-transition review,,,,,
-41199D,41199D,411960,counter,clock,60,patch,clock,strong,cSSScroll cSubScrFilesSinan cSubScrFilesStory,selected,arithmetic flags overwritten before use,41199D,E00,1,0,0
+41199D,41199D,411960,counter,clock,60,patch,clock,strong,cSSScroll cSubScrFilesSinan cSubScrFilesStory,selected,arithmetic flags overwritten before use,41199D,ED0,1,0,0
 4119B9,4119B9,411960,counter,event,60,exclude,clock,weak,cSSScroll cSubScrFilesSinan cSubScrFilesStory,refused,classification decision exclude,,,,,
 4119DB,4119DB,411960,counter,event,60,exclude,clock,weak,cSSScroll cSubScrFilesSinan cSubScrFilesStory,refused,classification decision exclude,,,,,
 411D43,411D3B,411C40,counter,unseen,,patch-static,clock,strong,cSSScroll cSubScrFilesSinan cSubScrFilesStory,refused,static-only clock needs semantic review,,,,,
 411D83,411D83,411C40,counter,unseen,,patch-static,clock,strong,cSSScroll cSubScrFilesSinan cSubScrFilesStory,refused,static-only clock needs semantic review,,,,,
 411E0A,411E02,411C40,counter,unseen,,patch-static,clock,strong,cSSScroll cSubScrFilesSinan cSubScrFilesStory,refused,static-only clock needs semantic review,,,,,
 411E4A,411E4A,411C40,counter,event,60,review,clock,strong,cSSScroll cSubScrFilesSinan cSubScrFilesStory,refused,classification decision review,,,,,
-413D0B,413D0B,413CC0,counter,clock,30,patch,clock,strong,,selected,countdown not finished: 413D13 jns,413D0B,E50,2,1,0
-413DF6,413DF6,413CC0,counter,clock,both,patch,clock,strong,,selected,countdown not finished: 413DFE jns,413DF6,EB0,2,1,0
+413D0B,413D0B,413CC0,counter,clock,30,patch,clock,strong,,selected,countdown not finished: 413D13 jns,413D0B,F30,2,1,0
+413DF6,413DF6,413CC0,counter,clock,both,patch,clock,strong,,selected,countdown not finished: 413DFE jns,413DF6,F90,2,1,0
 413FB2,413FA7,413F70,counter,gated-clock,60,review,state,strong,,refused,classification decision review,,,,,
-414026,414018,413F70,counter,clock,60,patch,clock,strong,,selected,arithmetic flags overwritten before use,414018,F10,2,0,1
+414026,414018,413F70,counter,clock,60,patch,clock,strong,,selected,arithmetic flags overwritten before use,414018,FF0,2,0,1
 414111,414111,414080,counter,gated-clock,30,review,state,medium,,refused,classification decision review,,,,,
 414138,414138,414080,counter,unseen,,patch-static,clock,strong,,refused,static-only clock needs semantic review,,,,,
 414156,414156,414080,counter,unseen,,exclude,state,medium,,refused,classification decision exclude,,,,,
@@ -257,7 +257,7 @@ site,step,function,shape,trace_class,trace_context,decision,static_class,confide
 415D0C,415D0C,415C50,counter,gated-clock,30,review,state,strong,,refused,classification decision review,,,,,
 418CEB,418CEB,4189A0,counter,event,60,exclude,state,medium,cSubScrFiles,refused,classification decision exclude,,,,,
 41B61A,41B61A,41B400,counter,event,60,exclude,state,strong,cSubScrFilesEnemy,refused,classification decision exclude,,,,,
-41B7DD,41B7DD,41B7B0,counter,gated-clock,60,patch,clock,strong,cSubScrFilesEnemy,selected,countdown not finished: 41B7E1 jne,41B7DD,F70,1,1,0
+41B7DD,41B7DD,41B7B0,counter,gated-clock,60,patch,clock,strong,cSubScrFilesEnemy,selected,countdown not finished: 41B7E1 jne,41B7DD,1050,1,1,0
 41B923,41B923,41B830,counter,event,60,exclude,state,medium,cSubScrFilesEnemy,refused,classification decision exclude,,,,,
 41B9A0,41B9A0,41B830,counter,event,60,exclude,state,medium,cSubScrFilesEnemy,refused,classification decision exclude,,,,,
 41BBEC,41BBEC,41BB00,counter,unseen,,exclude,state,strong,cSubScrFilesEnemy,refused,classification decision exclude,,,,,
@@ -337,16 +337,16 @@ site,step,function,shape,trace_class,trace_context,decision,static_class,confide
 4333AA,4333A6,433360,int-expr,unseen,,patch-static,clock,strong,cSubScrStatus,refused,static-only clock needs semantic review,,,,,
 4333B1,4333A4,433360,counter,unseen,,patch-static,clock,strong,cSubScrStatus,refused,static-only clock needs semantic review,,,,,
 434481,434481,434160,counter,gated-clock,60,review,state,medium,cSubScrStatus,refused,classification decision review,,,,,
-434527,434525,4344C0,int-step,clock,60,patch,clock,strong,cSubScrStatus,selected,arithmetic flags overwritten before use,434521,FD0,1,0,1
+434527,434525,4344C0,int-step,clock,60,patch,clock,strong,cSubScrStatus,selected,arithmetic flags overwritten before use,434521,10B0,1,0,1
 43454E,43454E,4344C0,int-expr,event,60,exclude,unknown,,cSubScrStatus,refused,classification decision exclude,,,,,
-434582,434580,4344C0,int-step,clock,60,patch,clock,strong,cSubScrStatus,selected,arithmetic flags overwritten before use,43457C,1030,1,0,1
+434582,434580,4344C0,int-step,clock,60,patch,clock,strong,cSubScrStatus,selected,arithmetic flags overwritten before use,43457C,1110,1,0,1
 4345A9,4345A9,4344C0,int-expr,static,60,exclude,unknown,,cSubScrStatus,refused,classification decision exclude,,,,,
-4345DD,4345DB,4344C0,int-step,clock,60,patch,clock,strong,cSubScrStatus,selected,arithmetic flags overwritten before use,4345D7,1090,1,0,1
+4345DD,4345DB,4344C0,int-step,clock,60,patch,clock,strong,cSubScrStatus,selected,arithmetic flags overwritten before use,4345D7,1170,1,0,1
 434604,434604,4344C0,int-expr,static,60,exclude,unknown,,cSubScrStatus,refused,classification decision exclude,,,,,
-43463C,43463A,4344C0,int-step,clock,60,patch,clock,strong,cSubScrStatus,selected,arithmetic flags overwritten before use,434636,10F0,1,0,1
+43463C,43463A,4344C0,int-step,clock,60,patch,clock,strong,cSubScrStatus,selected,arithmetic flags overwritten before use,434636,11D0,1,0,1
 434663,434663,4344C0,int-expr,static,60,exclude,unknown,,cSubScrStatus,refused,classification decision exclude,,,,,
 43497F,43497F,4348A0,counter,gated-clock,60,review,state,strong,cSubScrStatus,refused,classification decision review,,,,,
-434B46,434B46,434A60,counter,clock,60,patch,clock,strong,cSubScrStatus,selected,countdown not finished: 434B4E jns,434B46,1150,2,1,0
+434B46,434B46,434A60,counter,clock,60,patch,clock,strong,cSubScrStatus,selected,countdown not finished: 434B4E jns,434B46,1230,2,1,0
 434DF5,434DF3,434A60,counter,unseen,,exclude,state,strong,cSubScrStatus,refused,classification decision exclude,,,,,
 434E71,434E6F,434A60,counter,gated-clock,60,review,state,strong,cSubScrStatus,refused,classification decision review,,,,,
 434F19,434F19,434A60,counter,clock,60,review,state,strong,cSubScrStatus,refused,classification decision review,,,,,

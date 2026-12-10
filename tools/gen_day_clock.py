@@ -19,7 +19,7 @@ Everything else the update does is kept every tick: it first records the
 clock as it was (+8, and +4 = that % day), and the event code downstream
 (4AF610 and friends: "did the clock cross X since the last update") compares
 against that record. So the two workers are gated, not the update: on a tick
-that is not a stock tick (frameCounter & mask != 0) the stub returns straight
+with skip = 1 the stub returns straight
 to the dispatcher, exactly as if the worker had found nothing to do, and the
 next update's record makes the crossing visible on exactly one tick. The
 delay counts in stock ticks, the transition in stock steps, and the advance
@@ -74,7 +74,7 @@ SHADOW_H = os.path.join(ROOT, "src", "shadow_mode.h")
 BASE = 0x180000000
 DAY_UNITS = 1800000
 
-# The pool: [0] the mask byte (0 / 1 / 3), [COUNTER_OFFSET + 8*i] two dwords
+# The pool: [0] the skip byte (0 runs, 1 skips), [COUNTER_OFFSET + 8*i] two dwords
 # per site -- how often its stub was entered and how often it let the worker
 # run; for the requested jump, how many requests the update applied -- for
 # the in-game check; one stub per site from CODE_OFFSET.
@@ -489,17 +489,13 @@ def main():
             s["stub"] = S
             continue
         b += b"\xFF\x05" + struct.pack("<i", entered - (S + 6))            # inc [entered]
-        b += b"\x50"                                                       # push rax
-        b += b"\x8A\x05\0\0\0\0"                                          # mov al, [fc]
-        fixups.append((S + 9, S + 13, counter))
-        b += b"\x22\x05" + struct.pack("<i", MASK_OFFSET - (S + 19))       # and al, [mask]
-        b += b"\x58"                                                       # pop rax
+        b += b"\x80\x3D" + struct.pack("<i", MASK_OFFSET - (S + 13)) + b"\x00"  # cmp [skip], 0
         b += b"\x75\x0B"                                                   # jne skip
-        b += b"\xFF\x05" + struct.pack("<i", ran - (S + 28))               # inc [ran]
+        b += b"\xFF\x05" + struct.pack("<i", ran - (S + 21))               # inc [ran]
         b += b"\xE9\0\0\0\0"                                              # jmp worker
-        fixups.append((S + 29, S + 33, s["target"]))
+        fixups.append((S + 22, S + 26, s["target"]))
         b += b"\xC3"                                                       # skip: ret
-        need(len(b) == 34 and len(b) <= STUB_SIZE, "stub size")
+        need(len(b) == 27 and len(b) <= STUB_SIZE, "stub size")
         code[S - CODE_OFFSET:S - CODE_OFFSET + len(b)] = b
         s["stub"] = S
     code = bytes(code).rstrip(b"\xCC")

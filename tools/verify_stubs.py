@@ -28,6 +28,7 @@ the things a hand-assembled stub gets wrong silently:
 import os
 import re
 import sys
+import struct
 
 try:
     import capstone
@@ -202,6 +203,34 @@ def check_jump_pick(src, verbose):
     return problems
 
 
+def check_timer_prelude(src, verbose):
+    code = array_bytes(src, "kTimerGateStub")
+    if code != b"\x80\x3D\0\0\0\0\0\x75\0":
+        return ["timer prelude must be seven-byte CMP with imm8 zero, followed by JNZ"]
+    emitter = src.split("static bool emitTimerGate(", 1)[-1].split("\n}", 1)[0]
+    match = re.search(r"putRel32\(gate \+ (\d+), g_timerMask, gate \+ (\d+)\)", emitter)
+    if not match:
+        return ["timer prelude relocation is missing"]
+    end, field = map(int, match.groups())
+    problems = []
+    start = 0x4000
+    for target in (0x2100, 0x5ABC):
+        linked = bytearray(code)
+        struct.pack_into("<i", linked, field, target - (start + end))
+        cmp, branch = list(MD.disasm(linked, start))
+        disp = struct.unpack_from("<i", linked, 2)[0]
+        if (cmp.mnemonic, cmp.size, branch.mnemonic, branch.address) != (
+                "cmp", 7, "jne", start + 7) or cmp.address + cmp.size + disp != target:
+            problems.append("timer CMP does not address skip at %#x and fall through to JNZ" % target)
+    for family in ("Action", "Memory", "Lea"):
+        body = src.split("static void install%sTimers()" % family, 1)[-1].split("\n}", 1)[0]
+        if "if (!emitTimerGate(code, n))" not in body:
+            problems.append("%s timer lacks checked skip-byte prelude" % family)
+    if verbose and not problems:
+        print("\ntimer stubs: CMP byte [RIP+disp32], 0; JNZ (both displacement signs checked)")
+    return problems
+
+
 def main():
     verbose = "-q" not in sys.argv
     src = open(PROXY, encoding="utf-8").read()
@@ -210,6 +239,7 @@ def main():
     problems += check_frame_clock_stub(src, verbose)
     problems += check_mulss_encoding(verbose)
     problems += check_jump_pick(src, verbose)
+    problems += check_timer_prelude(src, verbose)
     if problems:
         print("\n%d stub problem(s):" % len(problems))
         for p in problems:
