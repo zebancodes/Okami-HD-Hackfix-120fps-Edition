@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prove the frame-counter clocks (family F5, src/frame_clocks.h) offline.
 
-1. Loads the built DLL into this process and calls its OkamiFrameClockSelfTest
+1. Loads the built DLL into this process and calls its OkamiFixedFrameClockSelfTest
    export, which maps main.dll without running any of it
    (DONT_RESOLVE_DLL_REFERENCES), runs the real install -- the per-tick hook,
    every retargeted read -- widens the gates for 120, 60 and 30 fps, and then
@@ -384,7 +384,7 @@ def main():
     dll = os.path.join(work, "dinput8.dll")
     shutil.copy2(args.dll, dll)
     lib = ctypes.WinDLL(dll)
-    fn = lib.OkamiFrameClockSelfTest
+    fn = lib.OkamiFixedFrameClockSelfTest
     fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
     fn.restype = ctypes.c_int
     rc = fn(path.encode("mbcs"), work.encode("mbcs"))

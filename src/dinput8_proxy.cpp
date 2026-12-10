@@ -48,8 +48,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <iterator>  // std::size
 #include <new>     // std::nothrow, for the shot's hand-off
 #include <vector>  // OkamiShotSelfTest's frames
+
+#include "frame_time_clock.h"
+
+static FrameTimeClock g_frameClock = {};
 
 #define OKAMI_HACKFIX_VERSION "1.0.5"
 
@@ -253,6 +258,8 @@ struct Config {
     bool iniLegacy = false;     // the config came from okami.ini
     bool developer = false;     // A/B keys, harness, watches, status lines
     int defaultFps = 120;       // 30, 60 or 120 (the rate the game starts at)
+    bool variableDt = false;
+    int targetFps = -1;         // -1 follows DefaultFps, 0 skips the Present pacer
     UINT toggleVk = VK_F9;      // 0 = disabled
     char toggleName[32] = "F9";
     bool requireFocus = true;
@@ -476,6 +483,13 @@ static void loadConfig() {
         int fps = GetPrivateProfileIntA(sec, "DefaultFps", 120, ini);
         g_cfg.defaultFps = fps == 30 ? 30 : fps == 60 ? 60 : 120;
     }
+    g_cfg.variableDt = GetPrivateProfileIntA(sec, "VariableDt", 0, ini) != 0;
+    char targetText[32];
+    GetPrivateProfileStringA(sec, "TargetFps", "-1", targetText, sizeof(targetText), ini);
+    char* end = nullptr;
+    const long long targetFps = strtoll(targetText, &end, 10);
+    g_cfg.targetFps = end == targetText || targetFps < 0 ? -1
+                      : targetFps == 0 ? 0 : (int)std::clamp(targetFps, 30LL, 1000LL);
     GetPrivateProfileStringA(sec, "ToggleKey", "F9", g_cfg.toggleName,
                              sizeof(g_cfg.toggleName), ini);
     g_cfg.toggleVk = parseVk(g_cfg.toggleName);
@@ -652,13 +666,14 @@ static void loadConfig() {
     logf("config: DefaultFps=%d ToggleKey=%s (vk 0x%02X) RequireFocus=%d Beep=%d "
          "SyncInterval=%u StatusInterval=%d Fixes=%d FixToggleKey=%s FixMenus=%d "
          "FixHud=%d FixEffects=%d ExtraGates=%s Probes=%s WatchBytes=%s GateTrace=%d "
-         "HalfRateTasks=%s ProxyDll=%s DrawDistance=%d DrawDistanceKey=%s",
+         "HalfRateTasks=%s ProxyDll=%s DrawDistance=%d DrawDistanceKey=%s VariableDt=%d TargetFps=%d",
          g_cfg.defaultFps, g_cfg.toggleName, g_cfg.toggleVk, (int)g_cfg.requireFocus,
          (int)g_cfg.beep, g_cfg.syncInterval, g_cfg.statusInterval,
          (int)g_cfg.fixes, g_cfg.fixToggleName, (int)g_cfg.fixMenus, (int)g_cfg.fixHud,
          (int)g_cfg.fixEffects, g_cfg.extraGates, g_cfg.probes, g_cfg.watchBytes,
          g_cfg.gateTrace, g_cfg.halfRateTasks,
-         g_cfg.proxyDll[0] ? g_cfg.proxyDll : "(system)", g_cfg.drawDistance, g_cfg.drawKeyName);
+         g_cfg.proxyDll[0] ? g_cfg.proxyDll : "(system)", g_cfg.drawDistance, g_cfg.drawKeyName,
+         (int)g_cfg.variableDt, g_cfg.targetFps);
     // The line above predates the patch families and names none of them, so a
     // log could not say which fixes were even enabled -- and the ini in the game
     // folder is deliberately left alone on deploy, so it drifts from the one in
@@ -716,7 +731,7 @@ struct Engine {
     // main.dll frame configuration written by flower_tick every frame
     uint8_t* modeByte = nullptr;      // 1 -> fps=60/timeScale=0.5, 2 -> 30/1.0
     uint8_t* fpsByte = nullptr;       // 30 / 60 (status only)
-    float* timeScale = nullptr;       // 1.0 / 0.5 (status only)
+    float* timeScale = nullptr;       // the engine's step in 30 Hz ticks
     uint32_t* frameCounter = nullptr; // per-tick counter (status only)
     // `mov byte ptr [modeByte], 2` sites in main.dll .text (imm8 at +6)
     uint8_t* writerSites[16] = {};
@@ -1508,6 +1523,12 @@ static void paceFrame() {
         g_pace.epoch = 0;
         g_lastWake = 0;
         g_prevPresentCall = 0;  // a new grid: the frame across it is not measured
+    }
+    if (g_cfg.variableDt && g_targetHz == 0) {
+        g_pace.epoch = 0;
+        g_frameLate = g_framePast = -1;
+        g_lastWake = qpc();
+        return;
     }
     if (fastLoadFrame()) {
         g_pace.epoch = 0;  // the grid starts over once the screen is gone
@@ -7187,6 +7208,22 @@ static void frameClockStep(uint32_t now, uint32_t n, uint32_t n60, uint32_t uHz,
 // Called by the stub on the game thread, right after the counter went up.
 // Arithmetic on globals only: no locks, no logging, no allocation.
 extern "C" void frameClockOnTick() {
+    if (g_cfg.variableDt) {
+        int64_t freq = g_qpcFreq;
+        if (freq <= 1) {
+            LARGE_INTEGER fallback{};
+            freq = QueryPerformanceFrequency(&fallback) ? fallback.QuadPart : 0;
+        }
+        const uint32_t fc = g_eng.frameCounter ? *(volatile uint32_t*)g_eng.frameCounter : 0u;
+        const bool clockActive = g_fps60 != 0 && !g_cfg.passthrough;
+        const LONG hz = g_targetHz;
+        const double seedDt = hz > 0 ? 1.0 / static_cast<double>(hz) : 1.0 / 60.0;
+        frameTimeClockStep(g_frameClock, qpc(), freq, fc, clockActive, stockModeByte(), seedDt);
+        if (clockActive && g_eng.timeScale) {
+            *(volatile float*)g_eng.timeScale = g_frameClock.s30;
+        }
+    }
+
     updateIntegerSkips();
     updateDayClock();
     dayClockOnTick(qpc());
@@ -7249,8 +7286,8 @@ static const size_t kFrameClockStubFnAt = 57;  // offset of the imm64 inside it
 // and retarget every read. The gates are widened later, by
 // updateFrameClockGates, as the fps mode changes.
 static void installFrameClocks() {
-    if ((!g_cfg.fixFrameClocks && !g_cfg.fixIntegerSkips && !g_cfg.fixDayClock) || !g_eng.main ||
-        !g_eng.frameCounter) {
+    if ((!g_cfg.variableDt && !g_cfg.fixFrameClocks && !g_cfg.fixIntegerSkips &&
+         !g_cfg.fixDayClock) || !g_eng.main || !g_eng.frameCounter) {
         return;
     }
     uint8_t* main = g_eng.main;
@@ -7396,8 +7433,8 @@ static void updateFrameClockGates() {
 // stub.bin, slots.bin). Then it drives the counters through every combination
 // of fps mode, stock context and the A/B key one tick at a time, the way the
 // hook does, and writes every counter (clocks.csv) for the script to check.
-extern "C" __declspec(dllexport) int OkamiFrameClockSelfTest(const char* mainPath,
-                                                             const char* outDir) {
+extern "C" __declspec(dllexport) int OkamiFixedFrameClockSelfTest(const char* mainPath,
+                                                                const char* outDir) {
     char path[MAX_PATH];
     snprintf(path, sizeof(path), "%s\\report.txt", outDir);
     FILE* rep = fopen(path, "w");
@@ -8350,6 +8387,22 @@ static uint32_t engineCapFor(bool fps60, bool fast, bool fix, bool muted, bool h
     return (fix && !muted && hooked) ? rate + rate / 2 : rate;
 }
 
+static uint32_t engineCapForRate(bool fps60, uint32_t targetHz, bool uncapped, bool fix,
+                                 bool muted, bool hooked) {
+    if (!fps60) {
+        return 60;
+    }
+    if (uncapped) {
+        return 1000;
+    }
+    return (fix && !muted && hooked) ? targetHz + targetHz / 2 : targetHz;
+}
+
+static uint32_t variableTargetHz() {
+    return g_cfg.targetFps >= 0 ? (uint32_t)g_cfg.targetFps
+                                : (uint32_t)(g_cfg.defaultFps > 30 ? g_cfg.defaultFps : 120);
+}
+
 // From the watcher, every pass, and on a rung change: the cap for now.
 static void applyEngineCap() {
     if (g_engineCapBad || !g_eng.main) {
@@ -8367,20 +8420,25 @@ static void applyEngineCap() {
         g_engineCapNow = imm;
     }
     // a loading screen run fast lifts the engine's limiter to 1000 (1 ms)
+    const uint32_t hz = (uint32_t)g_targetHz;
     const uint32_t want = g_fastLoadNow && g_fps60 && g_presentPatched
                               ? 1000u
+                          : g_cfg.variableDt
+                              ? engineCapForRate(g_fps60 != 0, hz, hz == 0, g_cfg.fixEngineLimiter,
+                                                 g_engineCapMuted != 0, g_presentPatched != 0)
                               : engineCapFor(g_fps60 != 0, g_fpsImmsFast, g_cfg.fixEngineLimiter,
                                              g_engineCapMuted != 0, g_presentPatched != 0);
-    const uint32_t rate = g_fpsImmsFast ? 120u : 60u;
+    const uint32_t rate = g_cfg.variableDt ? hz : g_fpsImmsFast ? 120u : 60u;
     if (want != g_engineCapNow && writeProtected(at + 2, &want, 4)) {
         logf("engine limiter: cap %u -> %u (%s)", g_engineCapNow, want,
              !g_fps60       ? "30 fps: the game's own pacing, as shipped"
+             : rate == 0    ? "uncapped: the Present pacer is off"
              : want == rate ? "at the rate: the engine paces too, the patch after Present"
                             : "above the rate: the patch alone paces, before Present");
         g_engineCapNow = want;
     }
     // the cap as it is, not as wanted: a failed write leaves the engine pacing
-    const LONG before = (g_fps60 && g_presentPatched && g_engineCapNow > rate) ? 1 : 0;
+    const LONG before = (g_fps60 && g_presentPatched && rate > 0 && g_engineCapNow > rate) ? 1 : 0;
     if (before != g_paceBefore) {
         InterlockedExchange(&g_paceBefore, before);
     }
@@ -8402,9 +8460,118 @@ extern "C" __declspec(dllexport) int OkamiEngineCapSelfTest(const char* outPath)
     return 0;
 }
 
+// Offline samples for tools/verify_frame_time_clock.py.
+extern "C" __declspec(dllexport) int OkamiFrameClockSelfTest(const char* outDir, int breakMode) {
+    char path[MAX_PATH];
+    const int len = snprintf(path, sizeof(path), "%s\\clock.txt", outDir);
+    if (len < 0 || len >= (int)sizeof(path)) {
+        return 1;
+    }
+    FILE* f = fopen(path, "w");
+    if (!f) {
+        return 1;
+    }
+    // Divisible by every constant test rate, so no simulated QPC rounding.
+    constexpr int64_t freq = 2376000;
+    FrameTimeClock c;
+    const auto tick = [&](const char* name, int64_t now, int64_t hz, uint32_t fc, bool active,
+                          uint8_t mode, int seedHz) {
+        frameTimeClockStep(c, now, hz, fc, active, mode, 1.0 / seedHz, breakMode == 1);
+        fprintf(f, "tick %s %lld %lld %u %d %u %d %.17g %.9g %.9g %.9g %.9g"
+                   " %u %u %u %u %u %u %u %u %.17g %.17g %lld %u %d %d %u\n",
+                name, (long long)now, (long long)hz, fc, active, (unsigned)mode, seedHz,
+                c.dtSec, c.s30, c.s60, c.sCtx, c.invSCtx, (unsigned)c.pulse30,
+                (unsigned)c.pulse60, (unsigned)c.pulseCtx, (unsigned)c.pulseHalfCtx,
+                c.virtualFc30, c.virtualFc60, c.virtualFcCtx, (unsigned)c.stockMode,
+                c.accum30, c.accum60, (long long)c.lastQpc, c.lastFrameCount, c.initialized,
+                c.wasActive, (unsigned)c.halfToggle);
+    };
+    const struct {
+        const char* name;
+        int hz;
+        bool active;
+        uint8_t mode;
+    } constants[] = {
+        {"const_30_off", 30, false, 2}, {"const_30_on", 30, true, 2},
+        {"const_60_m2", 60, true, 2}, {"const_60_m1", 60, true, 1},
+        {"const_120_m2", 120, true, 2}, {"const_120_m1", 120, true, 1},
+        {"const_144", 144, true, 2}, {"const_165", 165, true, 2}, {"const_240", 240, true, 2},
+    };
+    for (const auto& s : constants) {
+        frameTimeClockReset(c);
+        for (int i = 0; i <= s.hz; ++i) {
+            tick(s.name, 1 + i * (freq / s.hz), freq, (uint32_t)i, s.active, s.mode, s.hz);
+        }
+    }
+
+    frameTimeClockReset(c);
+    constexpr int jitterMs[] = {6, 8, 4, 13, 7, 5, 11, 16};
+    int64_t now = 1;
+    tick("vrr_jitter", now, freq, 0, true, 1, 144);
+    for (uint32_t i = 0; i < 128; ++i) {
+        now += jitterMs[i % std::size(jitterMs)] * (freq / 1000);
+        tick("vrr_jitter", now, freq, i + 1, true, 1, 144);
+    }
+
+    frameTimeClockReset(c);
+    tick("stall_clamp", 1, freq, 0, true, 1, 120);
+    tick("stall_clamp", 1 + freq / 5, freq, 1, true, 1, 120);
+    tick("stall_clamp", 1 + freq / 5 + freq / 2000, freq, 2, true, 1, 120);
+    tick("stall_clamp", 1 + freq / 5 + freq / 2000 + freq / 120, freq, 3, true, 1, 120);
+
+    frameTimeClockReset(c);
+    constexpr int64_t slot = freq / 120;
+    constexpr const char* toggle = "toggle_dedup_mode";
+    tick(toggle, 1, freq, UINT32_MAX - 1, false, 7, 120);
+    tick(toggle, 1 + slot, freq, UINT32_MAX - 1, true, 2, 120);
+    tick(toggle, 1 + 2 * slot, freq, UINT32_MAX - 1, true, 1, 120);
+    tick(toggle, 1 + 2 * slot, freq, UINT32_MAX, true, 1, 120);
+    tick(toggle, 1 + 3 * slot, freq, 0, true, 1, 120);
+    tick(toggle, 1 + 4 * slot, freq, 1, false, 1, 120);
+    tick(toggle, 1 + 5 * slot, freq, 2, false, 1, 120);
+    tick(toggle, 1 + 4 * freq, freq, 2, true, 1, 144);
+    tick(toggle, 1 + 5 * freq, 0, 3, true, 2, 165);
+    tick(toggle, 1 + 4 * freq, freq, 4, true, 2, 240);
+
+    for (uint32_t rate : {0u, 30u, 60u, 120u, 144u, 165u, 240u, 1000u}) {
+        for (unsigned flags = 0; flags < 16; ++flags) {
+            const uint32_t cap = engineCapForRate(flags & 1, rate, rate == 0, flags & 2,
+                                                   flags & 4, flags & 8);
+            fprintf(f, "cap_rates %u %u %u\n", rate, flags, cap);
+        }
+    }
+    const bool ok = !ferror(f);
+    return fclose(f) == 0 && ok ? 0 : 1;
+}
+
 // Retune flower_tick's mode-1 branch between the 60 and 120 fps rungs. The
 // limiter's cap is in the table for the check, but applyEngineCap writes it.
 static void applyFpsLadder(bool fast) {
+    if (g_cfg.variableDt) {
+        static bool pinned = false;
+        const uint32_t hz = variableTargetHz();
+        if (!g_fpsImmsOk || (pinned && !g_fpsImmsFast && g_targetHz == (LONG)hz)) {
+            return;
+        }
+        for (const auto& f : kFpsImms) {
+            if (f.rva == kEngineCapRva) {
+                continue;
+            }
+            uint8_t* imm = g_eng.main + f.rva + f.immOff;
+            if (memcmp(imm, &f.stock, f.immLen) != 0 &&
+                !writeProtected(imm, &f.stock, f.immLen)) {
+                logf("variable dt: could not pin the %s to its 60 Hz value", f.what);
+                return;
+            }
+        }
+        g_fpsImmsFast = false;
+        InterlockedExchange(&g_targetHz, (LONG)hz);
+        paceReset();
+        setConfigRefleshRate(hz > 0 ? (float)hz : 60.0f);
+        applyEngineCap();
+        pinned = true;
+        return;
+    }
     if (!g_fpsImmsOk || fast == g_fpsImmsFast) {
         return;
     }
@@ -13286,13 +13453,17 @@ static void cycleDrawDistance() {
 // The rate in force (30, 60 or 120), and F9's switch to another, without
 // F9's notice, beep or save.
 static int frameRateNow() {
+    if (g_cfg.variableDt && g_fps60) {
+        return (int)variableTargetHz();
+    }
     return !g_fps60 ? 30 : (g_fast120 && g_fpsImmsOk) ? 120 : 60;
 }
 
-static void setFrameRate(int next) {
-    InterlockedExchange(&g_fast120, next == 120 ? 1 : 0);
-    if ((next != 30) != (g_fps60 != 0)) {
-        InterlockedExchange(&g_fps60, next != 30 ? 1 : 0);
+static void setFrameRate(int next, bool enableVariableDt = false) {
+    const bool active = next != 30 || enableVariableDt;
+    InterlockedExchange(&g_fast120, !g_cfg.variableDt && next == 120 ? 1 : 0);
+    if (active != (g_fps60 != 0)) {
+        InterlockedExchange(&g_fps60, active ? 1 : 0);
         applyFpsMode(true);
     }
     // the ladder follows g_fast120 in the watcher's same pass
@@ -14512,11 +14683,16 @@ static DWORD WINAPI watcherThread(LPVOID) {
 
     g_fps60 = (!g_cfg.passthrough && g_cfg.defaultFps != 30) ? 1 : 0;
     // Fps120=1 with DefaultFps=60 is the development-era way to start at 120
-    g_fast120 = (g_cfg.defaultFps == 120 || (g_cfg.fps120 && g_cfg.defaultFps == 60)) ? 1 : 0;
+    g_fast120 = (!g_cfg.variableDt &&
+                 (g_cfg.defaultFps == 120 || (g_cfg.fps120 && g_cfg.defaultFps == 60))) ? 1 : 0;
     if (g_cfg.passthrough) {
         logf("PASSTHROUGH: stock 30 fps, nothing pinned");
     } else if (g_fps60) {
-        setConfigRefleshRate(60.0f);
+        if (g_cfg.variableDt) {
+            applyFpsLadder(false);
+        } else {
+            setConfigRefleshRate(60.0f);
+        }
         applyFpsMode(false);
         logf("60 fps mode active (PS2 display mode off, mode byte pinned to 1)");
     } else {
@@ -14529,9 +14705,19 @@ static DWORD WINAPI watcherThread(LPVOID) {
                    12000, true, true);
     } else if (!g_cfg.passthrough) {
         char note[160];
-        int rate = !g_fps60 ? 30 : (g_fast120 && g_fpsImmsOk) ? 120 : 60;
-        snprintf(note, sizeof(note), "Okami HD high-FPS patch: %d fps (%s: 30 / 60 / 120)", rate,
-                 g_cfg.toggleVk ? g_cfg.toggleName : "no key");
+        const int rate = frameRateNow();
+        const char* key = g_cfg.toggleVk ? g_cfg.toggleName : "no key";
+        if (g_cfg.variableDt) {
+            char mode[24] = "uncapped";
+            if (rate > 0) {
+                snprintf(mode, sizeof(mode), "%d fps", rate);
+            }
+            snprintf(note, sizeof(note), "Okami HD high-FPS patch: %s (%s: stock / variable dt)",
+                     mode, key);
+        } else {
+            snprintf(note, sizeof(note), "Okami HD high-FPS patch: %d fps (%s: 30 / 60 / 120)",
+                     rate, key);
+        }
         showNotice(note, 5000, false, true);
     }
 #ifdef OKAMI_TRACE
@@ -14544,7 +14730,10 @@ static DWORD WINAPI watcherThread(LPVOID) {
     installDiag();
 #endif
 
-    if (g_cfg.toggleVk) {
+    if (g_cfg.toggleVk && g_cfg.variableDt) {
+        logf("press %s to toggle stock 30 fps and variable dt%s", g_cfg.toggleName,
+             g_cfg.requireFocus ? " (game window must be focused)" : "");
+    } else if (g_cfg.toggleVk) {
         logf("press %s to cycle 30 / 60 / 120 fps%s", g_cfg.toggleName,
              g_cfg.requireFocus ? " (game window must be focused)" : "");
     } else {
@@ -14604,18 +14793,28 @@ static DWORD WINAPI watcherThread(LPVOID) {
                 // 30 -> 60 -> 120 -> 30; 120 only where the game's immediates
                 // are the ones checkFpsImms knows (else 60 -> 30)
                 int rung = frameRateNow();
-                int next = rung == 30 ? 60 : (rung == 60 && g_fpsImmsOk) ? 120 : 30;
-                setFrameRate(next);
+                const bool enableVariableDt = g_cfg.variableDt && !g_fps60;
+                const int next = g_cfg.variableDt
+                                     ? (enableVariableDt ? (int)variableTargetHz() : 30)
+                                     : rung == 30 ? 60 : (rung == 60 && g_fpsImmsOk) ? 120 : 30;
+                setFrameRate(next, enableVariableDt);
                 // the ladder follows g_fast120 below, in this same pass
                 char note[96];
-                snprintf(note, sizeof(note), "Okami HD: %d fps%s", next,
-                         next == 30 ? " (the game as shipped)" : "");
+                if (next == 0) {
+                    snprintf(note, sizeof(note), "Okami HD: uncapped");
+                } else {
+                    snprintf(note, sizeof(note), "Okami HD: %d fps%s", next,
+                             next != 30 ? "" : enableVariableDt ? " (variable dt)"
+                                                               : " (the game as shipped)");
+                }
                 showNotice(note, 2500);
                 // remembered for the next launch, in okami_hackfix.ini only:
                 // a development-era okami.ini keeps the start rate it names
                 if (!g_cfg.iniLegacy && g_cfg.iniPath[0]) {
                     char v[8];
-                    snprintf(v, sizeof(v), "%d", next);
+                    // DefaultFps still selects a startup mode. TargetFps stores the actual rate.
+                    const int startup = enableVariableDt ? (g_cfg.defaultFps == 60 ? 60 : 120) : next;
+                    snprintf(v, sizeof(v), "%d", startup);
                     if (!WritePrivateProfileStringA("Main", "DefaultFps", v, g_cfg.iniPath)) {
                         logf("F9: could not save DefaultFps=%s to %s (%lu)", v, g_cfg.iniPath,
                              GetLastError());

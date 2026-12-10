@@ -63,6 +63,8 @@ job pass check_defaults tools/check_defaults.py
 job fail check_defaults_break_integers tools/check_defaults.py --break integers
 job pass pacing tools/verify_pacing.py
 job fail pacing_break_old tools/verify_pacing.py --break old
+job pass frame_time_clock tools/verify_frame_time_clock.py
+job fail frame_time_clock_break_clamp tools/verify_frame_time_clock.py --break clamp
 job pass engine_limiter tools/verify_engine_limiter.py
 job fail engine_limiter_break_loose tools/verify_engine_limiter.py --break loose
 job pass present_chain tools/verify_present_chain.py
