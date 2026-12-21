@@ -148,7 +148,7 @@ KERNEL_SHORT = {K_MULF: "cVec*f", K_MULEQ: "cVec*=f", K_ADDEQ: "cVec+=", K_SUBEQ
 # tests and counters; they still count as a patch on the path, listed by kind)
 SCALE_KINDS = {"src", "dst", "pre", "srcx", "lin", "step", "dstarg", "argscale", "immstore",
                "dstn", "sq", "scaledadd", "callscale", "callvec", "zfirst", "zlast", "ufirst",
-               "ulast", "count", "count2", "countlast", "blend", "blendr", "srcblend",
+               "ulast", "count", "countn", "count2", "countlast", "blend", "blendr", "srcblend",
                "callblend", "root", "srcroot", "mulstore", "imuln", "smode", "floor1",
                "mulflag"}
 GATE_KINDS = {"gatefn", "gate0"}

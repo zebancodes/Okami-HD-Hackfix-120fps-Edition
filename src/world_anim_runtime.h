@@ -19,6 +19,8 @@
 //   [g*8+4]   s, the share of a stock tick one tick is worth (1/N at a fixed rate);
 //   [kWorldSkipLastOffset + g]   skip a last-tick step;
 //   [kWorldActiveOffset + g]     the group is paced;
+//   [kWorldAgainOffset + g]   a second 60 Hz tick starts on this frame (VariableDt,
+//             mode and flag in a 30 Hz context below 60 fps): countn steps twice;
 //   [kWorldIntNOffset + 4g]   N as a dword (imuln);
 //   [kWorldPeriodIdOffset + 4g]  stock period ID for held comparisons;
 //   [kWorldLiveModeOffset]   pointer to the live shadow mode for quake retention;
@@ -61,7 +63,13 @@ static float g_waS[kWorldGroups] = {};             // last scale written to the 
 static volatile LONG g_waSmode[kWorldGroups] = {};  // the stock mode the pool holds (smode)
 static volatile LONG g_waStockHz[kWorldGroups] = {};  // variable cadence, 0 while inactive
 static volatile LONG g_waChanges[kWorldGroups] = {};  // changes of N or stock context
+// s_now / s_prev per group, once a tick (updateWorldAnims): what a velocity kept as a
+// displacement per frame must be multiplied by to be this frame's. 1.0 at a stand-still,
+// on a dup frame and while the pool is not installed (the runtime sets it at install).
+static float g_waRatio[kWorldGroups] = {};
+static float g_waRatioS[kWorldGroups] = {};         // the s that ratio was taken against; 0 = none yet
 alignas(8) static volatile LONG64 g_waPulseCounts = 0;  // paired 30 and 60 Hz counts for the watcher
+static uint32_t g_waMode60Frames = 0;  // frames the 60 Hz-cadence groups' ticks started on
 static constexpr int kWaGroupObjects = 7, kWaGroupMode = 8, kWaGroupRepeat = 9, kWaGroupActor = 10;
 static constexpr int kWaGroupMenu = 11, kWaGroupSteer = 12, kWaGroupFlag = 13;
 static constexpr int kWaGroupSkip = 14, kWaGroupPlayer = 15;
@@ -74,11 +82,21 @@ enum WaKind : uint8_t { WA_LIN, WA_SQ, WA_SRC, WA_DST, WA_PRE, WA_ROOT, WA_GATEF
                         WA_CALLBLEND, WA_MULFLAG, WA_CALLGATE, WA_MULSTORE, WA_BLEND,
                         WA_BLENDR, WA_SRCBLEND, WA_IMMSTORE, WA_SRCROOT, WA_NOTYETNEG,
                         WA_NOTYETB, WA_DSTN, WA_CALLVEC, WA_NOTYETEND, WA_HOLD, WA_CALLEND, WA_DIVN, WA_NOTYETT,
-                        WA_STOCKFPS, WA_STOCKPAIR, WA_LIMSQ, WA_FLIPPARITY };
+                        WA_STOCKFPS, WA_STOCKPAIR, WA_LIMSQ, WA_FLIPPARITY, WA_VRATIO,
+                        WA_COUNTN };
 
 // A blend literal's slot: 1 - (1 - k)^(1/n) for 0 < k < 1, the root taken by one
 // sqrtf per halving as the `root` stubs take it (n = 2, 4), so the verifier's
 // float arithmetic gives the same bits; k itself at n = 1 or outside (0, 1).
+// s_now / s_prev for a tick; 1.0 while there is no previous s, or when either is not a
+// positive finite number. A frame stall (s = 1 after 0.15) is a real ratio, so the bound
+// only keeps a corrupt s from blowing a velocity up.
+static float waTickRatio(float prev, float s) {
+    if (!(prev > 0.0f && s > 0.0f && prev < 1e6f && s < 1e6f)) return 1.0f;
+    const float r = s / prev;
+    return r < 1.0f / 64.0f ? 1.0f / 64.0f : r > 64.0f ? 64.0f : r;
+}
+
 static float waBlendLiteral(float k, unsigned n) {
     if (n == 1 || !(k > 0.0f && k < 1.0f)) return k;
     float v = 1.0f - k;
@@ -99,7 +117,7 @@ static bool waCounted(uint8_t kind) {
     return kind == WA_GATEFN || kind == WA_COUNT || kind == WA_GATE0 || kind == WA_COUNTLAST ||
            kind == WA_COUNT2 || kind == WA_NOTYET || kind == WA_NOTYETNEG || kind == WA_NOTYETB ||
            kind == WA_SMODE || kind == WA_CALLGATE || kind == WA_NOTYETEND || kind == WA_HOLD ||
-           kind == WA_CALLEND || kind == WA_NOTYETT;
+           kind == WA_CALLEND || kind == WA_NOTYETT || kind == WA_COUNTN;
 }
 
 static bool worldGroupEnabled(int g) {
@@ -224,14 +242,34 @@ static void updateWorldAnims(bool dupFrame) {
         const bool is60 = stockHz == 60;
         uint8_t skip, skip2, skipLast;
         uint32_t periodId;
+        uint8_t again = 0;
         if (variable) {
-            const uint8_t pulse = is60 ? g_frameClock.pulse60 : g_frameClock.pulse30;
+            const FrameTimeClock& c = g_frameClock;
+            // Mode and flag count the pinned byte's 60 Hz ticks: they follow the
+            // clock's mode stream, which is the 60 Hz stream in a 60 Hz context
+            // and keeps the 30 Hz stream's time in a 30 Hz one (two ticks on a
+            // frame below 60 fps: the countn sites step twice, the scale is up to
+            // 2). At 60 fps and above it is the 60 Hz stream, bit for bit.
+            const bool ms = active && (g == kWaGroupMode || g == kWaGroupFlag);
+            const uint8_t pulse = ms ? c.ticks60 != 0 : is60 ? c.pulse60 : c.pulse30;
             skip = active && (!pulse || dupFrame);
-            skip2 = active && (!g_frameClock.pulse30 || dupFrame);
-            skipLast = skip;
-            periodId = (active ? (is60 ? g_frameClock.virtualFc60 : g_frameClock.virtualFc30)
+            skip2 = active && (!c.pulse30 || dupFrame);
+            // the frame the stock tick ends on, the one before its pulse
+            const uint8_t last = ms ? c.lastTicks60 != 0 : is60 ? c.last60 : c.last30;
+            skipLast = active && (!last || dupFrame);
+            periodId = (active ? (ms ? c.virtualFcMode60 : is60 ? c.virtualFc60 : c.virtualFc30)
                                : fc) + 1u;
-            const float s = active ? (is60 ? g_frameClock.s60 : g_frameClock.s30) : 1.0f;
+            again = ms && !dupFrame && c.ticks60 > 1;
+            const float s = active ? (ms ? c.sMode60 : is60 ? c.s60 : c.s30) : 1.0f;
+            // this tick's s over the last real tick's, once per group per tick: a dup frame
+            // runs no tick (and the clock's s holds), so it neither takes nor moves the base
+            float ratio = 1.0f;
+            if (!dupFrame) {
+                ratio = waTickRatio(g_waRatioS[g], s);
+                g_waRatioS[g] = s;
+            }
+            g_waRatio[g] = ratio;
+            *(volatile float*)(p + kWorldRatioOffset + 4 * g) = ratio;
             worldAnimsApplyVariable(g, s, smode);
         } else {
             const uint8_t mask = (uint8_t)(n - 1);
@@ -245,15 +283,159 @@ static void updateWorldAnims(bool dupFrame) {
         p[kWorldGroupStride * g + 3] = active ? skipTimer : 0;
         p[kWorldSkipLastOffset + g] = skipLast;
         p[kWorldActiveOffset + g] = active;
+        p[kWorldAgainOffset + g] = again;
         *(volatile uint32_t*)(p + kWorldPeriodIdOffset + 4 * g) = periodId;
         if (!variable && (n != (unsigned)g_waN[g] || smode != (unsigned)g_waSmode[g])) {
             worldAnimsApply(g, n, smode);
         }
+        if (!variable) {
+            // fixed rates: s never changes within a mode, nothing to carry over
+            g_waRatio[g] = 1.0f;
+            g_waRatioS[g] = 0.0f;
+            *(volatile float*)(p + kWorldRatioOffset + 4 * g) = 1.0f;
+        }
     }
     if (variable) {
-        const uint64_t counts = (uint64_t)g_frameClock.virtualFc60 << 32 | g_frameClock.virtualFc30;
+        // the 60 Hz-cadence groups' pulses: the mode stream's frames (in a 60 Hz
+        // context the 60 Hz stream's; in a 30 Hz one only mode and flag are 60 Hz)
+        if (!dupFrame && g_frameClock.wasActive && g_frameClock.ticks60) g_waMode60Frames++;
+        const uint64_t counts = (uint64_t)g_waMode60Frames << 32 | g_frameClock.virtualFc30;
         InterlockedExchange64(&g_waPulseCounts, (LONG64)counts);
     }
+}
+
+// Velocities the game keeps as a displacement for one frame (the frame's share of a stock
+// tick, written as K * s and used by the frames after as it is). Under the frame clock s
+// changes from frame to frame, so a stored value keeps the s of the frame it was written on:
+// scale it by the group's s_now / s_prev (g_waRatio, one per group per tick) before the
+// tick's updates read it. The fields, each by the class that treats it that way:
+//   pl00 +E48 (horizSpeed)                    group player (the speed rows);
+//   wp1b, wp1c +E20/+E28 (workVec x, z)       group player: x += v, v *= k^s, state < 2;
+//   cWolfHuman +E10..+E18 (pushVec x, y, z)   group human: copied to +EC0 every frame, in
+//                                             actions 8 and 0xC only (0xD keeps an angle
+//                                             in +E14); w (+E1C) is 1.0.
+// Everything else the player rows scale (+E54, pl02's +E20.., the launch +E10) holds stock
+// units and is scaled where it is used. The swing bones are not enumerable (members of
+// dozens of actors): their stub takes the ratio from the pool (vratio).
+static constexpr uint32_t kRvWorkX = 0xE20, kRvWorkZ = 0xE28, kRvState = 0xE34,
+                          kRvAction = 0xE35, kRvPush = 0xE10, kRvPlayerSpeed = 0xE48;
+static constexpr int kRvGroupHuman = 2;
+struct RescaleVtables {
+    const void* wp1b;
+    const void* wp1c;
+    const void* wolf;
+};
+
+static void rvScale(uint8_t* o, uint32_t off, float r) {
+    volatile float* v = (volatile float*)(o + off);
+    *v = *v * r;
+}
+
+// The walk: objects in [b, e) (the world vector's element pointers), by vtable. breakGuard
+// (the self-test's break) drops the state and action tests. Returns how many were scaled.
+static int rescaleObjects(uint8_t* const* b, uint8_t* const* e, const RescaleVtables& vt,
+                          float rPlayer, float rHuman, bool breakGuard = false) {
+    int n = 0;
+    for (; b != e; ++b) {
+        uint8_t* o = *b;
+        if (!o) continue;
+        const void* v = *(const void* const*)o;
+        if ((v == vt.wp1c || v == vt.wp1b) && (breakGuard || o[kRvState] < 2)) {
+            if (rPlayer != 1.0f) {
+                rvScale(o, kRvWorkX, rPlayer);
+                rvScale(o, kRvWorkZ, rPlayer);
+            }
+            n++;
+        } else if (v == vt.wolf && (breakGuard || (o[kRvState] == 1 && (o[kRvAction] == 8 ||
+                                                                         o[kRvAction] == 0xC)))) {
+            if (rHuman != 1.0f) {
+                for (uint32_t k = 0; k < 12; k += 4) rvScale(o, kRvPush + k, rHuman);
+            }
+            n++;
+        }
+    }
+    return n;
+}
+
+static uint8_t* g_rvPlayer = nullptr;  // the player object the last tick's ratio was for
+
+// From the per-tick hook after updateWorldAnims, before the tick's updates.
+static void rescaleLiveVelocities(bool dupFrame) {
+    if (dupFrame || !g_cfg.variableDt) return;
+    const float rp = g_waRatio[kWaGroupPlayer], rh = g_waRatio[kRvGroupHuman];
+    // the player: not the first tick of a new player object (its speed starts at 0)
+    uint8_t* pl = nullptr;
+    if (g_waPool && g_cfg.fixPlayerAnims && g_eng.playerSlot && g_eng.playerVtable &&
+        readableRange(g_eng.playerSlot, 8)) {
+        pl = *g_eng.playerSlot;
+        if (pl && (!readableRange(pl, kRvPlayerSpeed + 4) || *(void**)pl != g_eng.playerVtable)) {
+            pl = nullptr;
+        }
+    }
+    if (pl && pl == g_rvPlayer && rp != 1.0f) rvScale(pl, kRvPlayerSpeed, rp);
+    g_rvPlayer = pl;
+    if (!g_waPool || !g_eng.main || (rp == 1.0f && rh == 1.0f)) return;
+    // g_WorldObjectVec (main+9C6C18) points at {begin, end, cap}, the vector 4BA9E0 walks
+    uint8_t*** vec = *(uint8_t****)(g_eng.main + 0x9C6C18);
+    if (!vec || !readableRange(vec, 24)) return;
+    uint8_t** b = vec[0];
+    uint8_t** e = vec[1];
+    if (!b || e < b || (size_t)(e - b) > 0x10000 || !readableRange(b, (size_t)(e - b) * 8)) return;
+    const RescaleVtables vt = {g_eng.main + 0x6AE1B0, g_eng.main + 0x6AE260,
+                               g_eng.main + 0x68B8E8};
+    rescaleObjects(b, e, vt, rp, rh);
+}
+
+// Offline self-test, driven by tools/verify_rescale.py: the walk and the ratio on a fake world
+// vector (a null entry, a wp1c rolling, a wp1b past its states, a villager's partner in action
+// 0xC and one in 0xD, an object of another class), frame by frame over the caller's schedule
+// of s. Each frame: the ratio from the last s (waTickRatio), the walk, a record of 8 doubles
+// (wp1c +E20, +E28, partner +E18, +E1C, wp1b +E20, the 0xD partner's +E14, the foreign +E20,
+// the number scaled), then the game's own tick: the decays k^s the stock code applies.
+// breakMode 1 never scales, 2 drops the state and action tests.
+extern "C" __declspec(dllexport) int OkamiRescaleSelfTest(const float* sched, int n, double* out,
+                                                          int breakMode) {
+    if (!sched || n < 1 || !out) return 2;
+    alignas(16) static uint8_t obj[6][0x1000];
+    memset(obj, 0, sizeof(obj));
+    static const uint8_t vtWp1b = 1, vtWp1c = 2, vtWolf = 3, vtOther = 4;
+    const RescaleVtables vt = {&vtWp1b, &vtWp1c, &vtWolf};
+    auto setv = [](uint8_t* o, const void* v) { *(const void**)o = v; };
+    auto f = [](uint8_t* o, uint32_t off) { return (volatile float*)(o + off); };
+    uint8_t* list[7] = {nullptr, obj[0], obj[1], obj[2], obj[3], obj[4], obj[5]};
+    setv(obj[0], &vtWp1c); obj[0][kRvState] = 1; obj[0][kRvAction] = 1;
+    setv(obj[1], &vtWp1b); obj[1][kRvState] = 2; *f(obj[1], kRvWorkX) = 7.0f;
+    setv(obj[2], &vtWolf); obj[2][kRvState] = 1; obj[2][kRvAction] = 0xC;
+    setv(obj[3], &vtWolf); obj[3][kRvState] = 1; obj[3][kRvAction] = 0xD;
+    *f(obj[3], kRvPush + 4) = 0.37f;
+    setv(obj[4], &vtOther); obj[4][kRvState] = 1; *f(obj[4], kRvWorkX) = 5.0f;
+    setv(obj[5], &vtWp1c); obj[5][kRvState] = 1;  // a second one, state 1, untouched below
+    // what the game writes on the first tick: K * s
+    *f(obj[0], kRvWorkX) = 2.0f * sched[0];
+    *f(obj[0], kRvWorkZ) = -1.0f * sched[0];
+    *f(obj[2], kRvPush + 8) = -4.0f * sched[0];
+    *f(obj[2], kRvPush + 12) = 1.0f;
+    float prev = 0.0f;
+    for (int k = 0; k < n; k++) {
+        const float s = sched[k];
+        const float r = breakMode == 1 ? 1.0f : waTickRatio(prev, s);
+        prev = s;
+        const int scaled = rescaleObjects(list, list + 7, vt, r, r, breakMode == 2);
+        double* o = out + 8 * k;
+        o[0] = *f(obj[0], kRvWorkX);
+        o[1] = *f(obj[0], kRvWorkZ);
+        o[2] = *f(obj[2], kRvPush + 8);
+        o[3] = *f(obj[2], kRvPush + 12);
+        o[4] = *f(obj[1], kRvWorkX);
+        o[5] = *f(obj[3], kRvPush + 4);
+        o[6] = *f(obj[4], kRvWorkX);
+        o[7] = scaled;
+        const float d94 = powf(0.94f, s), d8 = powf(0.8f, s);
+        *f(obj[0], kRvWorkX) *= d94;
+        *f(obj[0], kRvWorkZ) *= d94;
+        *f(obj[2], kRvPush + 8) *= d8;
+    }
+    return 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -483,6 +665,11 @@ static void installWorldAnims() {
     *(float*)(pool + kWorldZeroOffset) = 0.0f;
     *(float*)(pool + kWorldZeroOffset + 4) = 1.0f;
     *(uintptr_t*)(pool + kWorldLiveModeOffset) = (uintptr_t)worldAnimsLiveMode();
+    for (int g = 0; g < kWorldGroups; g++) {
+        *(float*)(pool + kWorldRatioOffset + 4 * g) = 1.0f;
+        g_waRatio[g] = 1.0f;
+        g_waRatioS[g] = 0.0f;
+    }
     bool ok = true;
     for (const auto& f : kWorldFixups) {
         if (f.next) {
@@ -731,7 +918,9 @@ extern "C" __declspec(dllexport) int OkamiWorldAnimSelfTest(const char* mainPath
         *counter = 0x5000;
         const uint32_t intervals[] = {6944, 5880, 9400, 4100, 7300, 16500, 5400, 6800};
         for (int t = 0; t < 128; t++) {
-            const uint32_t dt = t == 25 || t == 80 ? 51000 : intervals[t % 8];
+            // 22 ms frames in the 30 Hz part: two 60 Hz ticks start on some frames
+            const uint32_t dt = t == 25 || t == 80 ? 51000 : t >= 28 && t < 36 ? 22000
+                                                                       : intervals[t % 8];
             const uint32_t mode = t < 64 ? 2 : 1;
             const uint32_t real = t >= 118 ? 2 : 1;
             const uint32_t muted = t == 40 || t == 98;
@@ -762,6 +951,11 @@ extern "C" __declspec(dllexport) int OkamiWorldAnimSelfTest(const char* mainPath
     fails += memcmp(installedCode, g_waPool + kWorldCodeOffset, sizeof(installedCode)) != 0;
     fails += *(float*)(g_waPool + kWorldZeroOffset) != 0.0f ||
              *(float*)(g_waPool + kWorldZeroOffset + 4) != 1.0f;
+    for (int g = 0; g < kWorldGroups; g++) {
+        // the slot holds what the last tick of the self-test's frames gave the group
+        // (1.0 until a variable frame ran), the same value the object walk reads
+        fails += *(float*)(g_waPool + kWorldRatioOffset + 4 * g) != g_waRatio[g];
+    }
     // The measurement: a simulated interval through the real probes and counters.
     {
         g_cfg.fixWorldAnims = g_cfg.fixSkyScroll = g_cfg.fixSwingPhysics = g_cfg.fixHumanAnims = true;
@@ -927,6 +1121,7 @@ extern "C" __declspec(dllexport) int OkamiWorldAnimSelfTest(const char* mainPath
                          g_waPool[kWorldGroupStride * g + 3] != 0 ||
                          g_waPool[kWorldSkipLastOffset + g] != 0 ||
                          g_waPool[kWorldActiveOffset + g] != 0 ||
+                         g_waPool[kWorldAgainOffset + g] != 0 ||
                          *(uint32_t*)(g_waPool + kWorldPeriodIdOffset + 4 * g) != *counter + 1u ||
                          *(uint32_t*)(g_waPool + kWorldIntNOffset + 4 * g) != 1 ||
                          *(float*)(g_waPool + kWorldGroupStride * g + 4) != 1.0f;

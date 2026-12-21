@@ -55,7 +55,7 @@ for _fam in (
         REG_FAMILY[_r] = _fam[0]
 
 NOT_YET_KINDS = ("notyet", "notyetneg", "notyetb", "notyett", "hold")
-COUNT_KINDS = ("count", "count2", "countlast")
+COUNT_KINDS = ("count", "countn", "count2", "countlast")
 BREAK_NOTYET = {0x3FE1F2, 0x4022D2, 0x435013, 0x2F6BBE, 0x202180}
 
 # Verified safe (count_rva, test_rva) pairs where the post-store test does not

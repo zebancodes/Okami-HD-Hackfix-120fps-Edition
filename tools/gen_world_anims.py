@@ -323,6 +323,23 @@ Kinds (each proven against the binary before it is emitted):
          mostly does nothing) is decided once a stock tick; a looping motion's
          once-a-loop answer is left alone. Its one flag reader must be the
          next je/jne, the declared path the ZF = 1 side; flags dead after.
+  vratio a velocity kept as a displacement per frame (v = (x - x_old) * f^s),
+         which the next frame must take as its own at its own s: the stub, run
+         in front of the site, multiplies the vector at [base + disp] (x, y, z,
+         three dwords) by the group's ratio r = s_now / s_prev from the pool
+         (RATIO_OFFSET + 4 g, 1.0 at constant s), then runs the site as it was.
+         extra (base register, disp, consumer): the consumer, a `lea r8, [base
+         + disp]` after the site and before the vector's `cVec::Add`, names
+         what the vector is; the base register is written once before the
+         site, by the entry's `mov base, rcx`. The site must not touch the
+         temporary (a volatile xmm, dead after it); flags are left alone.
+  countn a count (`add`/`sub` m32, r32, the register not in the address)
+         in the mode or flag group, run once more on a frame two of the pinned
+         mode byte's 60 Hz ticks start on: under VariableDt in a 30 Hz stock
+         context below 60 fps (the frame clock's mode stream, ticks60 = 2, the
+         group's byte at AGAIN_OFFSET + g). Otherwise it is a count, proved and
+         gated as one; the step's own flags (both runs write all six) are the
+         ones the code after it reads.
   divn   `div r32` whose divisor is the fps byte halved (`movzx r32, byte
          [fps]; shr r32, 1` on the straight line before it, nothing else
          writing r32, no way in): `fc % (fps / 2)`, a period of half a second
@@ -377,8 +394,9 @@ the stock context's mode at [8g+2], the timer skip at [8g+3] and s at
 [8g+4]; 0.0 and 1.0 at [0x80] and [0x84]; last-tick skips at [0x90 + g],
 active bytes at [0xA0 + g], N at [0xC0 + 4g] and stock period IDs at
 [0x100 + 4g]; counters {ticks, counted, last tick, passes} from [0x140];
-literal slots from [0x8100] (512), one per constant, kind and group; probes from
-[0x8900] (4096); the shared power helper from 0xC900, then the stubs. When inactive
+literal slots from [0x8100] (496), one per constant, kind and group; the ratio slots, one float
+per group, [0x88C0 + 4 g] (1.0 unless the runtime writes s_now / s_prev: the
+vratio kind's; nothing else is in 0x88C0-0x88FF); probes from [0x8900] (4096); the shared power helper from 0xC900, then the stubs. When inactive
 (30 fps, F9, the phase key muted, a group off) every stub is the original
 code.
 
@@ -408,10 +426,14 @@ GROUPS = ("sky", "swing", "human", "effect", "emitter", "turn", "scenery", "obje
 MAX_GROUPS = 16
 GROUP_STRIDE, ZERO_OFFSET, LIVE_MODE_OFFSET, INTN_OFFSET = 8, 0x80, 0x88, 0xC0
 SKIP_LAST_OFFSET, ACTIVE_OFFSET, PERIOD_ID_OFFSET = 0x90, 0xA0, 0x100
+# uint8 per group: countn's step runs again on this frame (ticks60 = 2)
+AGAIN_OFFSET = 0xB0
 COUNTER_OFFSET, SLOT = 0x140, 16
 LITERAL_OFFSET, PROBE_OFFSET, CODE_OFFSET = 0x8100, 0x8900, 0xC900
+# one float per group, at the end of the literal slots: vratio's s_now / s_prev
+RATIO_OFFSET = PROBE_OFFSET - 4 * MAX_GROUPS
 MAX_COUNTERS = (LITERAL_OFFSET - COUNTER_OFFSET) // SLOT
-MAX_LITERALS = (PROBE_OFFSET - LITERAL_OFFSET) // 4
+MAX_LITERALS = (RATIO_OFFSET - LITERAL_OFFSET) // 4
 MAX_PROBES = (CODE_OFFSET - PROBE_OFFSET) // 4
 KIND = {"lin": 0, "sq": 1, "src": 2, "dst": 3, "pre": 4, "root": 5, "gatefn": 6,
         "count": 7, "gate0": 8, "dstarg": 9, "zfirst": 10, "zlast": 11, "ufirst": 12,
@@ -421,12 +443,13 @@ KIND = {"lin": 0, "sq": 1, "src": 2, "dst": 3, "pre": 4, "root": 5, "gatefn": 6,
         "blend": 29, "blendr": 30, "srcblend": 31, "immstore": 32,
         "srcroot": 33, "notyetneg": 34, "notyetb": 35,
         "dstn": 36, "callvec": 37, "notyetend": 38, "hold": 39, "callend": 40, "divn": 41, "notyett": 42,
-        "stockfps": 43, "stockpair": 44, "limsq": 45, "flipparity": 46}
+        "stockfps": 43, "stockpair": 44, "limsq": 45, "flipparity": 46, "vratio": 47,
+        "countn": 48}
 CALL_KINDS = ("callscale", "callblend", "callgate", "callvec", "callend")
 # callvec's targets: the movers that take this tick's displacement vector in rdx
 VEC_MOVERS = {0x2DA3F0}
 # kinds with F1's {ticks, counted, last, passes}
-COUNTED = ("gatefn", "count", "gate0", "countlast", "count2", "notyet", "notyetneg", "notyetb",
+COUNTED = ("gatefn", "count", "countn", "gate0", "countlast", "count2", "notyet", "notyetneg", "notyetb",
            "smode", "callgate", "notyetend", "hold", "callend", "notyett")
 # notyetend: the motion advances (the advance, cEm's at its rate, start-and-
 # advance) and where their object keeps its motion: [obj + F38] -> header,
@@ -447,6 +470,7 @@ NOT_YET_BELOW_FLAGS = b"\x9C\x81\x24\x24\x3F\xF7\xFF\xFF\x81\x0C\x24\x01\x00\x00
 NOT_ENDED_FLAGS = b"\x9C\x81\x24\x24\x2A\xF7\xFF\xFF\x81\x0C\x24\x44\x00\x00\x00\x9D"
 CVEC4 = "??0cVec@math@wk@@QEAA@MMMM@Z"     # wk::math::cVec::cVec(float, float, float, float)
 CVEC_ADD = "??YcVec@math@wk@@QEAAAEAV012@AEBV012@@Z"          # cVec::operator+=(const cVec&)
+CVEC_ADD3 = "?Add@cVec@math@wk@@SAXAEAV123@AEBV123@1@Z"      # cVec::Add(out, a, b)
 CVEC_MULF = "??XcVec@math@wk@@QEAAAEAV012@M@Z"                # cVec::operator*=(float)
 CVEC_SCALE = "?ScaleXYZ@cVec@math@wk@@SAXAEAV123@AEBV123@M@Z"  # ScaleXYZ(out, in, float)
 CVEC_TIMES = "??DcVec@math@wk@@QEBA?AV012@M@Z"                  # cVec::operator*(float) const
@@ -454,6 +478,7 @@ CVEC_SCALE4 = "?Scale@cVec@math@wk@@SAXAEAV123@AEBV123@M@Z"     # Scale(out, in,
 assert len(GROUPS) <= MAX_GROUPS and MAX_GROUPS * GROUP_STRIDE <= ZERO_OFFSET
 assert ONE_OFFSET + 4 <= LIVE_MODE_OFFSET and LIVE_MODE_OFFSET + 8 <= SKIP_LAST_OFFSET
 assert SKIP_LAST_OFFSET + MAX_GROUPS <= ACTIVE_OFFSET
+assert ACTIVE_OFFSET + MAX_GROUPS <= AGAIN_OFFSET and AGAIN_OFFSET + MAX_GROUPS <= INTN_OFFSET
 assert ACTIVE_OFFSET + MAX_GROUPS <= INTN_OFFSET and INTN_OFFSET + 4 * MAX_GROUPS <= PERIOD_ID_OFFSET
 assert PERIOD_ID_OFFSET + 4 * MAX_GROUPS <= COUNTER_OFFSET
 TIMER_FAMILIES = ("action_timers.h", "memory_timers.h", "lea_timers.h")
@@ -492,6 +517,17 @@ MANIFEST = [
      "1BAA20's wind push, as 1BA58D"),
     ("swing", "root", 0x1BAF31, "movaps xmm2, xmm0", None,
      "1BAA20's damping, as 1BA9D1"),
+    # v(+60) is a displacement for the frame it was made on: the next frame takes
+    # it as its own, at its own s. The variable-step Verlet step is x += v * (s /
+    # s_prev), so the old velocity is scaled by the group's s_now / s_prev (the
+    # runtime's ratio slot) before this frame's gravity and wind are added to it.
+    ("swing", "vratio", 0x1BA547, "movss xmm1, dword ptr [rip + 0x9b06e9]",
+     ("rbx", 0x60, 0x1BA61A),
+     "swing step (1BA350), before gravity: v(+60) was (x - x_old) * f^s of the "
+     "previous frame; at this frame's s it is that times s_now / s_prev"),
+    ("swing", "vratio", 0x1BABDF, "movss xmm1, dword ptr [rip + 0x9b0051]",
+     ("rbx", 0x60, 0x1BACBD),
+     "swing step (1BAA20, the sibling): v scaled by s_now / s_prev, as 1BA547"),
     # --- cHuman ------------------------------------------------------------------
     ("human", "pre", 0x304464, "addss xmm0, dword ptr [rdi + 0x12f0]", None,
      "talk head-bob (3043C0, every tick from the human update 305840): weight(+12F0) "
@@ -863,10 +899,10 @@ MANIFEST = [
     ("mode", "dst", 0x476AB5, "mulss xmm1, xmm3", None,
      "the same player at the path's end, when it does not loop: playhead -= the same "
      "step (subtracted next)"),
-    ("mode", "count", 0x4B668B, "add dword ptr [rcx + 0x7c], eax", None,
+    ("mode", "countn", 0x4B668B, "add dword ptr [rcx + 0x7c], eax", None,
      "total play time ([B205C8]+7C, in flower_tick 4B63B0) += mode a tick, in 1/60 s; "
      "its one reader, the end-of-game Total Results screen, divides it by 60"),
-    ("mode", "count", 0x407BB2, "sub dword ptr [rcx + 0x84], eax", "down",
+    ("mode", "countn", 0x407BB2, "sub dword ptr [rcx + 0x84], eax", "down",
      "the HUD timer counting down (cCockTimer, 407B00): +84 -= mode a tick, in 1/60 s "
      "(407C60 shows +84 / 3600 minutes, % 3600 / 60 seconds); below 0 it sets +89, "
      "which jns skips: eax is the mode byte, 1 or 2, so this is a countdown"),
@@ -7108,7 +7144,7 @@ MANIFEST = [
      "utf6: emit the sixty-tick sound only on a stock timer tick."),
     ("objects", "notyet", 0x2362BC, "cmp word ptr [rbx + 0xe3c], 0x1e", 0x236814,
      "utf6: emit the thirty-tick sound only on a stock timer tick."),
-    ("flag", "count", 0x4BDA0A, "add dword ptr [rbp + 8], esi", None,
+    ("flag", "countn", 0x4BDA0A, "add dword ptr [rbp + 8], esi", None,
      "Movie continuous rumble PWM: pace the phase increment in the port's 60-Hz "
      "context. Its initial phase is zero, intensity is a byte or its interpolation, "
      "and every crossing subtracts 255, so a held phase remains below 255 and cannot "
@@ -12026,6 +12062,11 @@ def group_active(g):
     return ACTIVE_OFFSET + GROUPS.index(g)
 
 
+def group_again(g):
+    """countn's byte: the step runs again on this frame"""
+    return AGAIN_OFFSET + GROUPS.index(g)
+
+
 def group_period_id(g):
     return PERIOD_ID_OFFSET + 4 * GROUPS.index(g)
 
@@ -12180,6 +12221,25 @@ def emit_divss_scale(pool, reg, group):
     r = gmt.xmm_index(reg)
     pool.pool_rel32(b"\xF3" + rex_for(r) + bytes([0x0F, 0x5E, ((r & 7) << 3) | 5]),
                     group_scale(group))
+
+
+def group_ratio(g):
+    return RATIO_OFFSET + 4 * GROUPS.index(g)
+
+
+def emit_vratio(pool, ins, temp, group, base, disp):
+    """In front of the site: [base + disp + 4k] *= the group's ratio, k = 0, 1,
+    2 (movss xmmT, [m]; mulss xmmT, [ratio]; movss [m], xmmT), then the site.
+    Flags are untouched; xmmT is dead after the site and not its operand."""
+    t, b = gmt.xmm_index(temp), tr.GPR[base]
+    assert b & 7 not in (4,) and 0 <= disp and disp + 8 <= 0x7F
+    for k in (0, 4, 8):
+        mem = bytes([0x40 | ((t & 7) << 3) | (b & 7), disp + k])   # mod 01, disp8
+        pool.emit(b"\xF3" + rex_for(t, 8 if b >= 8 else 0) + b"\x0F\x10" + mem)
+        pool.pool_rel32(b"\xF3" + rex_for(t) + bytes([0x0F, 0x59, ((t & 7) << 3) | 5]),
+                        group_ratio(group))
+        pool.emit(b"\xF3" + rex_for(t, 8 if b >= 8 else 0) + b"\x0F\x11" + mem)
+    tr.emit_relocated(pool, ins, None)
 
 
 def emit_probe(pool, probe):
@@ -12568,6 +12628,34 @@ def emit_smode_step(pool, ins, group):
     pool.code[je - 1] = len(pool.code) - je
     tr.emit_relocated(pool, ins, None)
     pool.code[jmp - 1] = len(pool.code) - jmp
+
+
+def emit_again_step(pool, ins, group):
+    """countn: the relocated step, then once more if [again] is set: cmp byte
+    [again], 0; je once; step; once: step. The cmp's flags are dead: the step
+    (add/sub m32, r32) writes all six, and the second run's are the ones read."""
+    pool.pool_rel32(b"\x80\x3D", group_again(group), trailing=b"\x00")
+    pool.emit(b"\x74\x00")                                              # je once
+    je = len(pool.code)
+    tr.emit_relocated(pool, ins, None)
+    pool.code[je - 1] = len(pool.code) - je
+    tr.emit_relocated(pool, ins, None)
+
+
+def countn_problem(ins, group):
+    """None if `ins` can run twice for two ticks: add/sub m32, r32 with the
+    register not in the address, in a group the mode stream paces"""
+    ops = ins.operands
+    if group not in ("mode", "flag"):
+        return "countn is only for the mode and flag groups (the mode stream)"
+    if ins.mnemonic not in ("add", "sub") or len(ops) != 2 or ops[0].type != X.X86_OP_MEM or \
+            ops[1].type != X.X86_OP_REG or ops[0].size != 4 or ops[1].size != 4:
+        return "countn needs add/sub m32, r32"
+    reg = gis.canon(ins, ops[1].reg)
+    if reg in {gis.canon(ins, r) for r in (ops[0].mem.base, ops[0].mem.index) if r} or \
+            ops[0].mem.base == X.X86_REG_RIP:
+        return "countn's register is in its address"
+    return None
 
 
 def emit_flipbook_parity(pool, ins, group):
@@ -14293,6 +14381,11 @@ def main():
                    function="", status="refused", proof="", window="", stub="", temp="",
                    probe="")
         rows.append(row)
+        # countn is a count whose step runs once more for a second 60 Hz tick:
+        # proved and gated as a count, plus its own check
+        again = kind == "countn"
+        if again:
+            kind = "count"
         if kind in CALL_KINDS:
             # a call's rel32 retargeted at its own stub: the call must be
             # `E8 rel32` to the target, and no other family may touch it
@@ -14391,6 +14484,11 @@ def main():
             row.update(status="selected", proof="%s = %g at %X" % (
                 {"lin": "K*s", "sq": "K*s^2", "blend": "1-(1-K)^s"}[kind], value, const_rva))
             continue
+        if again:
+            why = countn_problem(ins, group)
+            if why:
+                row["proof"] = why
+                continue
         info = dict(site=rva, kind=kind, group=group, ins=ins, row=row, temp=None,
                     counter=None, probe=None, skip=b"", flags=0)
         if kind == "src":
@@ -14585,6 +14683,53 @@ def main():
                 continue
             info["tail"] = tail
             row["proof"] = ("tail-jumps to" if tail else "calls") + " cVec::operator+="
+        elif kind == "vratio":
+            base_name, vdisp, consumer = extra
+            ops = ins.operands
+            if ins.mnemonic != "movss" or ops[0].type != X.X86_OP_REG or \
+                    not ins.reg_name(ops[0].reg).startswith("xmm"):
+                row["proof"] = "vratio needs a movss xmm, m32 site (run in front of it)"
+                continue
+            if base_name not in ("rbx", "rsi", "rdi", "rbp", "r14", "r15", "r13") or \
+                    not (0 <= vdisp and vdisp + 8 <= 0x7F):
+                row["proof"] = "vratio's base must be a callee-saved register and disp8"
+                continue
+            cons = dec.run(consumer, consumer)[0]
+            if cons.address != consumer or cons.mnemonic != "lea" or \
+                    cons.op_str != "r8, [%s + 0x%x]" % (base_name, vdisp) or \
+                    not rva < consumer < rva + 0x200:
+                row["proof"] = "the consumer at %X is not `lea r8, [%s + 0x%x]` after the site" % (
+                    consumer, base_name, vdisp)
+                continue
+            nxt = dec.run(consumer, consumer + 0x10)
+            adds = [i for i in nxt if i.address > consumer and i.mnemonic == "call" and
+                    import_call(i, iat) == CVEC_ADD3]
+            if not adds or adds[0].address - consumer > 0x10:
+                row["proof"] = "the consumer's lea is not followed by cVec::Add"
+                continue
+            writes = [i for i in dec.run(fn, rva - 1) if i.address < rva and
+                      base_name in gmt.reads_writes(i)[1] and i.mnemonic != "push"]
+            if len(writes) != 1 or writes[0].mnemonic != "mov" or \
+                    writes[0].op_str != "%s, rcx" % base_name or writes[0].address > fn + 0x60:
+                row["proof"] = "%s is not the entry's `mov %s, rcx` alone before the site" % (
+                    base_name, base_name)
+                continue
+            last = None
+            for temp in VOLATILE_TEMPS:
+                if any(o.type == X.X86_OP_REG and ins.reg_name(o.reg) == temp for o in ops):
+                    continue
+                last = gmt.xmm_dead_after(dec, ins, temp)
+                if last is None:
+                    info["temp"] = temp
+                    break
+            if info["temp"] is None:
+                row["proof"] = last or "no dead temporary"
+                continue
+            row["temp"] = info["temp"]
+            row["proof"] = ("v = [%s + 0x%x]; the vector %s takes at %X (cVec::Add at %X); "
+                            "%s dead after the site, flags untouched" %
+                            (base_name, vdisp, "cVec::Add", consumer, adds[0].address,
+                             info["temp"]))
         elif kind == "immstore":
             ops, raw = ins.operands, bytes(ins.bytes)
             if ins.mnemonic != "mov" or len(ops) != 2 or \
@@ -15001,7 +15146,7 @@ def main():
                     why = "overlaps " + what
             if any(x in tr.RELOCATED for x in range(rva, rva + ins.size)):
                 why = "holds a base relocation"
-        elif kind in ("pre", "floor1"):
+        elif kind in ("pre", "floor1", "vratio"):
             # the site is a join: it must open the window
             a, b = idx, idx
             while insns[b].address + insns[b].size - insns[a].address < 5:
@@ -15031,6 +15176,9 @@ def main():
             if kind == "blendr":
                 row["proof"] += "; %s dead after it" % info["temp"]
         info.update(run=run, lo=run[0].address, hi=run[-1].address + run[-1].size)
+        if again:
+            info["kind"] = "countn"
+            row["proof"] += "; runs again for a second 60 Hz tick (its register kept)"
         detours.append(info)
         row["status"] = "selected"
 
@@ -15120,15 +15268,17 @@ def main():
             elif d["kind"] == "flipparity":
                 emit_probe(pool, d["probe"])
                 emit_flipbook_parity(pool, i, d["group"])
-            elif d["kind"] in ("count", "countlast", "count2", "notyet", "notyetneg", "notyetb",
-                               "smode"):
+            elif d["kind"] in ("count", "countn", "countlast", "count2", "notyet", "notyetneg",
+                               "notyetb", "smode"):
                 emit_probe(pool, d["probe"])
                 g = d["group"]
                 skip_slot = (group_skip_last(g) if d["kind"] == "countlast" else
                              group_mask2(g) if d["kind"] == "count2" else group_mask(g))
                 emit_count_gate(pool, i, d["skip"], d["flags"], d["counter"], skip_slot,
                                 emit_step=(lambda p, i=i, g=g: emit_smode_step(p, i, g))
-                                if d["kind"] == "smode" else None,
+                                if d["kind"] == "smode" else
+                                (lambda p, i=i, g=g: emit_again_step(p, i, g))
+                                if d["kind"] == "countn" else None,
                                 flag_bytes=NOT_YET_FLAGS if d["kind"] == "notyet" else
                                 NOT_YET_NEG_FLAGS if d["kind"] == "notyetneg" else
                                 NOT_YET_BELOW_FLAGS if d["kind"] == "notyetb" else None)
@@ -15185,6 +15335,9 @@ def main():
                     emit_scaledadd(pool, d["group"], d.get("tail", False))
                 elif d["kind"] == "immstore":
                     emit_immstore(pool, i, d["temp"], d["group"])
+                elif d["kind"] == "vratio":
+                    base, vdisp, _consumer = next(m[4] for m in manifest if m[2] == d["site"])
+                    emit_vratio(pool, i, d["temp"], d["group"], base, vdisp)
                 elif d["kind"] == "floor1":
                     base, disp, _lo = next(m[4] for m in manifest if m[2] == d["site"])
                     emit_floor1(pool, i, d["group"], base, disp, d["temp"])
@@ -15273,6 +15426,8 @@ def main():
              SKIP_LAST_OFFSET,
              "static const uint32_t kWorldActiveOffset = 0x%X;  // uint8 paced state per group" %
              ACTIVE_OFFSET,
+             "static const uint32_t kWorldAgainOffset = 0x%X;  // uint8 per group: countn runs "
+             "its step again (a second 60 Hz tick on this frame)" % AGAIN_OFFSET,
              "static const uint32_t kWorldIntNOffset = 0x%X;  // uint32 N per group" %
              INTN_OFFSET,
              "static const uint32_t kWorldPeriodIdOffset = 0x%X;  // uint32 stock period ID per group" %
@@ -15280,6 +15435,8 @@ def main():
              "static const uint32_t kWorldCounterOffset = 0x%X;  // {ticks, counted, last tick, "
              "passes}" % COUNTER_OFFSET,
              "static const uint32_t kWorldCounterStride = %d;" % SLOT,
+             "static const uint32_t kWorldRatioOffset = 0x%X;  // float per group: s_now / s_prev "
+             "for vratio, 1.0 unless the runtime writes it" % RATIO_OFFSET,
              "static const uint32_t kWorldProbeOffset = 0x%X;  // uint32 passes per site" %
              PROBE_OFFSET,
              "static const uint32_t kWorldCodeOffset = 0x%X;" % CODE_OFFSET,
@@ -15320,7 +15477,11 @@ def main():
              "// 43 an fps-byte input read as stock 30 (seconds) or 30/60 (quake duration)",
              "// while its counter family is on, 44 a quake factor from immutable shipped",
              "// bits selected by live shadow mode while its camera update is paced,",
-             "// 46 the flipbook's parity bypass while it uses the 30 Hz pulse",
+             "// 46 the flipbook's parity bypass while it uses the 30 Hz pulse, 47 a stored",
+             "// per-frame velocity (three dwords at [base + disp]) times its group's ratio",
+             "// s_now / s_prev (kWorldRatioOffset + 4 group) in front of the site,",
+             "// 48 a count (7) whose add/sub m32, r32 runs once more while the group's",
+             "// byte at kWorldAgainOffset is set (two 60 Hz ticks start on the frame)",
              ""]
     for name, data in (("kWorldCode", pool.code), ("kWorldOrig", orig)):
         lines.append("static const uint8_t %s[] = {" % name)

@@ -120,8 +120,15 @@ Four layers, none of which uses the generator's encoders as an oracle:
    fps / 2 ticks) its stock half second, within a stock tick.
 
     .venv/Scripts/python tools/verify_world_anims.py
-    --break scale|root|gate|literal|mask2|smode|intn corrupts one installed
-    artifact and must fail.
+    --break scale|root|gate|literal|mask2|smode|intn|ratio|countn corrupts one installed
+    artifact and must fail (ratio: the swing velocity's s_now / s_prev slot holds its inverse;
+    countn: the pool never asks a countn site for its second step).
+
+The variable cadence (1.) models the frame clock's mode stream for the mode and
+flag groups: in a 30 Hz context below 60 fps two of the pinned byte's 60 Hz
+ticks can start on one frame, and the countn sites (play time 4B668B, the HUD
+timer 407BB2, the movie rumble 4BDA0A) then step twice; at 60 fps and above it
+is the 60 Hz stream.
 """
 import argparse
 import csv
@@ -133,6 +140,7 @@ import random
 import re
 import shutil
 import struct
+from fractions import Fraction
 import sys
 import tempfile
 
@@ -155,6 +163,10 @@ HDR = os.path.join(ROOT, "src", "world_anims.h")
 BASE, POOL, OBJ, TRAP, PAGE = vmt.BASE, vmt.POOL, vmt.OBJ, vmt.TRAP, vmt.PAGE
 FC = vmt.FC
 FLOOR1 = {0x19525E: ("rbx", 0x19C)}   # the manifest's (base, disp) per floor1 site
+# vratio: the swing bone's stored velocity v(+60), three floats at [base + disp], the
+# register the entry's `mov rbx, rcx` set (the sibling functions 1BA350 and 1BAA20); stated
+# here independently of the manifest
+VRATIO = {0x1BA547: ("rbx", 0x60), 0x1BABDF: ("rbx", 0x60)}
 KIND = {0: "lin", 1: "sq", 2: "src", 3: "dst", 4: "pre", 5: "root", 6: "gatefn",
         7: "count", 8: "gate0", 9: "dstarg", 10: "zfirst", 11: "zlast", 12: "ufirst",
         13: "ulast", 14: "countlast", 15: "floor1", 16: "scaledadd", 17: "argscale",
@@ -163,7 +175,7 @@ KIND = {0: "lin", 1: "sq", 2: "src", 3: "dst", 4: "pre", 5: "root", 6: "gatefn",
         29: "blend", 30: "blendr", 31: "srcblend", 32: "immstore", 33: "srcroot", 34: "notyetneg", 35: "notyetb", 36: "dstn",
         37: "callvec", 38: "notyetend", 39: "hold", 40: "callend",
         41: "divn", 42: "notyett", 43: "stockfps", 44: "stockpair",
-        45: "limsq", 46: "flipparity"}
+        45: "limsq", 46: "flipparity", 47: "vratio", 48: "countn"}
 QUAKE_FPS_SITES = {0x364CBE, 0x370026, 0x3703FF, 0x3C1DE8, 0x3C5FE6}
 QUAKE_PAIR_BITS = (0x3F64F95D, 0x3F4CCCCD)
 CALL_KINDS = ("callscale", "callblend", "callgate", "callvec", "callend")
@@ -217,14 +229,19 @@ def parse_header(path=HDR):
                 names=names, intn=const("kWorldIntNOffset"),
                 stride=const("kWorldGroupStride"), zero=const("kWorldZeroOffset"),
                 live_mode=const("kWorldLiveModeOffset") if "kWorldLiveModeOffset" in text else 0x88,
+                # the verifier's own byte for the live mode the pointer reads: the
+                # first group's countn byte (kWorldAgainOffset), which no stub reads
+                # (countn is only in the mode and flag groups)
                 live_mode_value=const("kWorldActiveOffset") + const("kWorldGroups"),
                 skip_last=const("kWorldSkipLastOffset"), active=const("kWorldActiveOffset"),
+                again=const("kWorldAgainOffset"),
                 period_id=const("kWorldPeriodIdOffset"),
                 code_off=const("kWorldCodeOffset"), pool_size=const("kWorldPoolSize"),
                 pow_helper=const("kWorldPowHelperOffset") if "kWorldPowHelperOffset" in text else None,
                 counter_off=const("kWorldCounterOffset"),
                 counter_stride=const("kWorldCounterStride"),
                 probe_off=const("kWorldProbeOffset"), groups=const("kWorldGroups"),
+                ratio=const("kWorldRatioOffset"),
                 code=raw("kWorldCode"), orig=raw("kWorldOrig"), lit_orig=lit_orig,
                 fixups=rows("kWorldFixups"), windows=rows("kWorldWindows"),
                 sites=rows("kWorldSites"), literals=rows("kWorldLiterals"),
@@ -376,6 +393,8 @@ def pool_data(hdr, img, n, broken=None, smode=2, fc=0):
         struct.pack_into("<f", pool, hdr["stride"] * g + 4, s if broken != "scale" else 1.0)
     struct.pack_into("<f", pool, hdr["zero"], 0.0 if broken != "root" else 1e30)
     struct.pack_into("<f", pool, hdr["zero"] + 4, 1.0)
+    for g in range(hdr["groups"]):
+        struct.pack_into("<f", pool, hdr["ratio"] + 4 * g, 1.0)
     for rva, const, slot, kind, _g in hdr["literals"]:
         v = slot_value(img, const, kind, n)
         struct.pack_into("<f", pool, slot, v)
@@ -443,16 +462,18 @@ def check_windows(img, patched_img, pool_for, hdr, rnd, states, only_window=None
     problems, runs = [], 0
     sites_by_window = {}
     counter_of = {}
+    group_of = {}
     for site, kind, _g, win, temp, counter, _probe, _role in hdr["sites"]:
         if KIND[kind] not in CALL_KINDS:     # a call's `window` indexes the calls
             sites_by_window.setdefault(win, []).append((site, kind, temp))
             counter_of[site] = counter
+            group_of[site] = _g
     # a skipped counter whose flags something reads (a countdown's jns) leaves
     # ZF and SF clear, "not finished", as F1's do: which ones, from the code
     dec = tr.Decoder(img, None)
     synth = set()
     for site, kind, _g, _w, _t, _c, _p, _r in hdr["sites"]:
-        if KIND[kind] == "count":
+        if KIND[kind] in ("count", "countn"):
             ins = dec.run(site, site)[0]
             if gis.flag_policy(dec, ins, -1, cmov=True)[0] == 1:
                 synth.add(site)
@@ -461,7 +482,8 @@ def check_windows(img, patched_img, pool_for, hdr, rnd, states, only_window=None
         insns = {i.address: i for i in md.disasm(bytes(img[lo:hi]), lo)}
         sites = sites_by_window[wi]
         skip_xmm = {t for _s, k, t in sites if KIND[k] in ("src", "floor1", "blendr",
-                                                           "srcblend", "srcroot", "immstore")}
+                                                           "srcblend", "srcroot", "immstore",
+                                                           "vratio")}
         # imuln: the div leaves the flags undefined and the stub's imul sets
         # them; the generator proved them dead after it
         skip_flags = any(KIND[k] in ("gatefn", "gate0", "root", "blendr", "floor1", "imuln",
@@ -469,7 +491,7 @@ def check_windows(img, patched_img, pool_for, hdr, rnd, states, only_window=None
                          for _s, k, _t in sites)
         # A lone count whose flags have no reader may leave different flags at
         # this artificial window boundary. The generator proves them dead.
-        if len(sites) == 1 and KIND[sites[0][1]] == "count":
+        if len(sites) == 1 and KIND[sites[0][1]] in ("count", "countn"):
             ci = dec.run(sites[0][0], sites[0][0])[0]
             skip_flags |= gis.flag_policy(dec, ci, -1, cmov=True)[0] == 0
         calls = any(KIND[k] == "scaledadd" for _s, k, _t in sites)
@@ -527,6 +549,7 @@ def check_windows(img, patched_img, pool_for, hdr, rnd, states, only_window=None
                                 x = int(insns[fs].reg_name(op.reg)[3:])
                                 st["xmm"][x] = (st["xmm"][x] & ~0xFFFFFFFF) | \
                                     fbits(rnd.uniform(0.0, 0.5))
+                vratio = {}
                 # a floor1 site dereferences its base, and the reference scales a
                 # memory src operand in place: a pointer, as in the game.
                 # (Unicorn faults on some non-canonical addresses and truncates
@@ -539,6 +562,17 @@ def check_windows(img, patched_img, pool_for, hdr, rnd, states, only_window=None
                         st[insns[fs].reg_name(m.index)] = real - 1
                     if KIND[fk] == "floor1":
                         st[FLOOR1[fs][0]] = (0x200000000 + rnd.randrange(0, 1 << 32)) & ~7
+                    if KIND[fk] == "vratio":
+                        # the bone's v: a canonical pointer, three finite floats, and the
+                        # pool's ratio: 1.0 at N = 1 in every third state (the stub must
+                        # then be the original, bit for bit), else any ratio, as s_now /
+                        # s_prev can be
+                        breg, bdisp = VRATIO[fs]
+                        st[breg] = (0x200000000 + rnd.randrange(0, 1 << 32)) & ~15
+                        vr_ratio = 1.0 if n == 1 and k % 3 == 0 else \
+                            f32(rnd.choice((rnd.uniform(0.2, 1.0), rnd.uniform(1.0, 6.0))))
+                        vratio[fs] = (st[breg] + bdisp, [f32(rnd.uniform(-9.0, 9.0)) for _ in range(3)],
+                                      vr_ratio)
                     if KIND[fk] in ("mulstore", "immstore"):
                         # The reference rewrites what the store wrote: use a
                         # canonical pointer, as in the game, so Unicorn cannot
@@ -572,7 +606,17 @@ def check_windows(img, patched_img, pool_for, hdr, rnd, states, only_window=None
                 if selected_windows is not None and lo not in selected_windows:
                     continue
                 write_fixed_cadence(pool, hdr, n, fc, broken)
+                for fs, (_ea, _v, vr_ratio) in vratio.items():
+                    # --break ratio: the pool holds the inverse, as if the runtime had taken
+                    # s_prev / s_now
+                    struct.pack_into("<f", pool, hdr["ratio"] + 4 * group_of[fs],
+                                     f32(1.0 / vr_ratio) if broken == "ratio" else vr_ratio)
                 stock = (fc & (n - 1)) == 0
+                # countn's second step: asked for in a third of the N = 1 states (the
+                # runtime asks only under VariableDt, at N = 1); --break countn never
+                again = n == 1 and k % 3 == 1
+                for g in range(hdr["groups"]):
+                    pool[hdr["again"] + g] = int(again and broken != "countn")
                 results = []
                 for variant in ("orig", "patched"):
                     emu = vmt.Emu(img if variant == "orig" else patched_img,
@@ -599,6 +643,11 @@ def check_windows(img, patched_img, pool_for, hdr, rnd, states, only_window=None
                                 emu.mu.mem_write(POOL + hdr["live_mode"], struct.pack("<Q", 0xFFFFFFFFFFFFFFFF))
                     for obj, case, header in motion.values():
                         write_motion(emu, obj, case, header)
+                    for ea, vals, _r in vratio.values():
+                        # host writes, to both runs alike: the bone's v
+                        emu.map_page(ea & ~(PAGE - 1))
+                        emu.map_page((ea + 11) & ~(PAGE - 1))
+                        emu.mu.mem_write(ea, struct.pack("<3f", *vals))
                     if variant == "patched":
                         for fs, flags in held_flags.items():
                             slot = POOL + hdr["counter_off"] + hdr["counter_stride"] * \
@@ -741,7 +790,16 @@ def check_windows(img, patched_img, pool_for, hdr, rnd, states, only_window=None
                                 def skip(e, ins=ins):
                                     e.set_reg("rip", BASE + ins.address + ins.size)
                                 emu.pre[site] = skip
-                            elif kname == "count" and not stock:
+                            elif kname == "countn" and stock and again:
+                                # the step once more, its register kept: back to
+                                # it once, after its first run
+                                def twice(e, site=site):
+                                    done = e.__dict__.setdefault("_again_done", set())
+                                    if site not in done:
+                                        done.add(site)
+                                        e.set_reg("rip", BASE + site)
+                                emu.pre[site + ins.size] = twice
+                            elif kname in ("count", "countn") and not stock:
                                 def skip(e, ins=ins, clear=(ZF | SF) if site in synth else 0):
                                     fl = e.mu.reg_read(U.UC_X86_REG_EFLAGS)
                                     e.mu.reg_write(U.UC_X86_REG_EFLAGS, fl & ~clear)
@@ -889,6 +947,19 @@ def check_windows(img, patched_img, pool_for, hdr, rnd, states, only_window=None
                                     e.mu.mem_write(ea, struct.pack("<f", f32(value * s)))
                                     e.written.update(range(ea, ea + 4))
                                 emu.pre[site + ins.size] = post
+                            elif kname == "vratio":
+                                v_ea, _vals, v_ratio = vratio[site]
+
+                                def pre(e, ea=v_ea, r=v_ratio):
+                                    # the reference: v.xyz *= the ratio, in float32; at 1.0 the
+                                    # same bytes are written back (the stub's stores are game
+                                    # writes too)
+                                    for lane in range(3):
+                                        a = ea + 4 * lane
+                                        v = struct.unpack("<f", e.mu.mem_read(a, 4))[0]
+                                        e.mu.mem_write(a, struct.pack("<f", f32(v * r)))
+                                        e.written.update(range(a, a + 4))
+                                emu.pre[site] = pre
                             elif kname == "pre" and n > 1:
                                 d = int(ins.reg_name(ins.operands[0].reg)[3:])
 
@@ -943,6 +1014,13 @@ def check_windows(img, patched_img, pool_for, hdr, rnd, states, only_window=None
                     results.append((snap, emu))
                 (a, ea), (b, eb) = results
                 runs += 1
+                if any(KIND[k] == "countn" for _s, k, _t in sites) and \
+                        str(a["exit"]).startswith("fault") and a["exit"] == b["exit"]:
+                    # a random state whose counter is unmapped: both stop on the
+                    # game's own add/sub, the stub's after its `cmp [again]`, so
+                    # the flags there are no outcome
+                    a.pop("flags", None)
+                    b.pop("flags", None)
                 if a != b:
                     diff = [key for key in a if a[key] != b.get(key)]
                     problems.append("window %X N=%d fc&mask=%d: %s differ (%s: %s, patched %s)" % (
@@ -1153,9 +1231,19 @@ def check_variable_pulses(path, img, hdr):
     assert len(data) == 128 * record_len, "missing pulse samples"
     problems, checks = [], 0
     prev_fc, elapsed = None, 0
-    residual = [0, 0]
+    # the frame clock: one accumulator in millionths of a 30 Hz tick, whose
+    # halves are the 60 Hz ticks; a tick's last frame is the one its time
+    # runs out on, its pulse the next frame; one 60 Hz end carried
+    phase, due60 = 0, 0
+    tick_ends = [True, True]
     virtual = [0, 0]
     scale = [1.0, 1.0]
+    # the mode stream (the mode and flag groups): in a 30 Hz context every 60 Hz
+    # end of the frame before starts a tick (up to two), its share 2 x s30; in a
+    # 60 Hz one the 60 Hz stream
+    end60_prev, mode_fc = 1, 0
+    mticks, mlast, mscale = 1, True, 1.0
+    seen_twice = 0
     saved_hold_id, saved_hold_cf = 0, 0
     seen, allowed, passes = 0, 0, 0
     for t, offset in enumerate(range(0, len(data), record_len)):
@@ -1166,17 +1254,38 @@ def check_variable_pulses(path, img, hdr):
         dup = fc == prev_fc
         elapsed += dt
         pulse = [False, False]
+        context = int(mode == 1)
         if not dup:
             for i, hz in enumerate((30, 60)):
-                step = min(max(elapsed, 1000) * hz, 1000000)
+                step = min(max(elapsed, 250) * hz, 1000000)
                 scale[i] = f32(hz / 144 if t == 0 else step / 1000000)
-                emitted, residual[i] = divmod(residual[i] + step, 1000000)
-                pulse[i] = bool(emitted) or t == 0
+            step30 = 30 / 144 if t == 0 else min(max(elapsed, 250) * 30, 1000000) / 1000000
+            pulse = [True, True] if t == 0 else list(tick_ends)
+            start_ticks = 1 if t == 0 else end60_prev
+            if t == 0:
+                phase, due60 = 0, 0
+            prev = phase
+            phase += (Fraction(30, 144) if t == 0 else
+                      min(Fraction(max(elapsed, 250) * 30, 1000000), 1))
+            end30 = phase >= 1
+            end60 = end30 + (prev < Fraction(1, 2) <= phase) + (phase >= Fraction(3, 2))
+            if end30:
+                phase -= 1
+            due = min(due60 + end60, 2)
+            tick_ends = [end30, due > 0]
+            due60 = due - tick_ends[1]
+            if context:
+                mticks, mlast, mscale = int(pulse[1]), bool(tick_ends[1]), scale[1]
+            else:
+                mticks, mlast, mscale = start_ticks, bool(end60), f32(2 * step30)
+            mode_fc += mticks
+            end60_prev = end60
+            for i in range(2):
                 virtual[i] += pulse[i]
-                if t == 0:
-                    residual[i] = 0
             elapsed = 0
         header = bytearray(data[offset + metadata.size:offset + record_len])
+        # as captured, before the live-mode byte below takes the first group's
+        again_got = bytes(header[hdr["again"]:hdr["again"] + hdr["groups"]])
         struct.pack_into("<Q", header, hdr["live_mode"], POOL + hdr["live_mode_value"])
         header[hdr["live_mode_value"]] = mode
         emu.mu.mem_write(POOL, bytes(header))
@@ -1193,16 +1302,20 @@ def check_variable_pulses(path, img, hdr):
         def run(lo, hi=None):
             return f6_run(emu, lo, ends[lo] if hi is None else hi, fc)
 
-        context = int(mode == 1)
         paced, paced_mode = not muted, not muted and real == 1
         stock = not paced or pulse[context]
+        stock_last = not paced or (tick_ends[context] and not dup)
         timer = not paced or timer_muted or pulse[0]
         flip = not paced_mode or pulse[0]
         for g, name in enumerate(hdr["names"]):
             is_mode = name in ("mode", "flag")
             active = paced_mode if is_mode else paced
             i = 1 if is_mode else context
-            skip = active and not pulse[i]
+            ms = is_mode and active   # the mode stream
+            skip = active and not (mticks > 0 and not dup if ms else pulse[i])
+            skip_last = active and (dup or not (mlast if ms else tick_ends[i]))
+            again = ms and not dup and mticks == 2
+            expect(name + " again", again_got[g], int(again))
             off = hdr["stride"] * g
             got = (*header[off:off + 4], header[hdr["skip_last"] + g], header[hdr["active"] + g],
                    struct.unpack_from("<I", header, hdr["period_id"] + 4 * g)[0],
@@ -1210,9 +1323,30 @@ def check_variable_pulses(path, img, hdr):
                    struct.unpack_from("<f", header, off + 4)[0])
             want = (skip, active and not pulse[0],
                     mode if active and name in ("objects", "repeat") else 0,
-                    active and not (timer_muted or pulse[0]), skip, active,
-                    (virtual[i] if active else fc) + 1, 1, scale[i] if active else 1.0)
+                    active and not (timer_muted or pulse[0]), skip_last, active,
+                    ((mode_fc if ms else virtual[i]) if active else fc) + 1, 1,
+                    (mscale if ms else scale[i]) if active else 1.0)
             expect(name + " runtime slots", got, want)
+
+        # countn: play time and the HUD timer step by the mode stream's ticks
+        # (twice on a frame two start on), by the real byte (eax) each
+        ms_mode = paced_mode
+        steps = (0 if dup or not mticks else min(mticks, 2)) if ms_mode else 1
+        seen_twice += steps == 2
+        emu.set_reg("rcx", OBJ)
+        emu.set_reg("rax", real)
+        emu.mu.mem_write(OBJ + 0x7C, struct.pack("<I", 100))
+        run(0x4B668B)
+        expect("countn play time", struct.unpack("<I", emu.mu.mem_read(OBJ + 0x7C, 4))[0],
+               100 + real * steps)
+        emu.set_reg("rcx", OBJ + 0x100)
+        emu.set_reg("rax", real)
+        emu.mu.mem_write(OBJ + 0x184, struct.pack("<i", 1))
+        run(0x407BB2)
+        left = 1 - real * steps
+        expect("countn HUD timer", struct.unpack("<i", emu.mu.mem_read(OBJ + 0x184, 4))[0], left)
+        if steps:
+            expect("countn HUD timer SF", bool(emu.reg("eflags") & SF), left < 0)
 
         emu.set_reg("rbx", OBJ)
         for _ in range(2):  # two objects share the per-site counters
@@ -1228,7 +1362,7 @@ def check_variable_pulses(path, img, hdr):
         emu.wf(OBJ + 0x190, 0.5)
         emu.set_xmm_low(0, 4.0)
         run(0x190EB9)
-        expect("countlast", emu.xmm_low(0), 2.0 if stock else 4.0)
+        expect("countlast", emu.xmm_low(0), 2.0 if stock_last else 4.0)
 
         for parity in (0, 1):
             emu.set_reg("rcx", OBJ)
@@ -1271,7 +1405,7 @@ def check_variable_pulses(path, img, hdr):
         expect("zfirst", emu.xmm_low(0), 0.5 if stock else 0.0)
         emu.wf(OBJ + 0x170, 0.25)
         run(0x192974)
-        expect("zlast", emu.xmm_low(0), 0.25 if stock else 0.0)
+        expect("zlast", emu.xmm_low(0), 0.25 if stock_last else 0.0)
         run(0x4B1FE2)
         expect("stockfps", emu.reg("rcx"), 30 if paced else 60)
         emu.set_reg("rdx", BASE)
@@ -1283,6 +1417,8 @@ def check_variable_pulses(path, img, hdr):
         run(0x19525E)
         expect("floor1", emu.rf(OBJ + 0x19C), 1.0 if paced else 0.25)
         prev_fc = fc
+    # the capture has frames over 1/60 s in its 30 Hz part (t 25, 28..35)
+    expect("countn double steps seen", seen_twice > 0, True)
     return problems, checks
 
 
@@ -2682,7 +2818,8 @@ def main():
     ap.add_argument("--all-problems", action="store_true",
                     help="with --only-window/--only-call, print every problem, not 25")
     ap.add_argument("--break", dest="broken",
-                    choices=("scale", "root", "gate", "literal", "mask2", "smode", "intn"))
+                    choices=("scale", "root", "gate", "literal", "mask2", "smode", "intn", "ratio",
+                             "countn"))
     args = ap.parse_args()
     hdr = parse_header()
     if args.only_window:
@@ -2751,7 +2888,7 @@ def main():
         if any(rva == w[0] for w in hdr["windows"]):
             im[rva:rva + len(b)] = b
     broken_pool = args.broken if args.broken in ("scale", "root", "gate", "mask2", "smode",
-                                                 "intn") else None
+                                                 "intn", "ratio", "countn") else None
     wprob, wruns = check_windows(img, im,
                                  lambda n, sm=2: pool_data(hdr, img, n, broken_pool, sm), hdr,
                                  rnd, args.states, args.only_window if args.only_window else

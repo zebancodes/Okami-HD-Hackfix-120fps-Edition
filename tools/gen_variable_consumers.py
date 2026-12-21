@@ -8,6 +8,12 @@ vibration skip synthesizes flags: the original JNE must take its skip exit.
 The two audio divisors consume the virtual 60 Hz count, with a nonzero
 remainder on skipped ticks. Their existing world animation detours still
 own the DIV and keep its divisor at the stock 60 Hz value in VariableDt.
+
+The pool follows the frame clock's mode stream: in a 30 Hz stock context two
+60 Hz ticks can start on one frame below 60 fps. On such a frame the layout
+counters (mult) step twice, the screen fade's elapsed count (fadeinc) steps a
+second time while it stays short of its length, and the motion blend's F50
+counts down by the 60 Hz ticks that ended (FadeEnd is a count, clamped at 0).
 """
 import struct
 import sys
@@ -23,7 +29,13 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 FRAME_SHA1 = "703d292ab2cb50cc9e237e44722dec51d956b79c"
 FPS = 0xB6AC44
 ACTIVE_FLAG, SKIP_FLAG, ACTIVE_MULT, SKIP_MULT = range(4)
-S60, VFC60, COUNTERS, CODE, POOL_SIZE = 4, 8, 0x10, 0x90, 4096
+S60, VFC60, COUNTERS, CODE, POOL_SIZE = 4, 8, 0x20, 0xA0, 4096
+# the motion blend (fade): hold on a repeated frame; a 60 Hz tick ends on
+# this frame; its 60 Hz step and the 60 Hz phase before it; the constant 1.0
+# FADE_END is the number of 60 Hz ticks that ended (0..2)
+FADE_HOLD, FADE_END, FADE_STEP, FADE_PHASE, ONE = 0xC, 0xD, 0x10, 0x14, 0x18
+# a second 60 Hz tick starts on this frame (the flag and mult gates' "again")
+AGAIN_FLAG, AGAIN_MULT = 0xE, 0xF
 MAX_BYTES = 10
 
 # RVA, original bytes, instruction mnemonics, stub behavior, skip/zero exits.
@@ -36,7 +48,7 @@ SITES = (
     (0x1C1156, "8b 83 84 02 00 00 85 c0", "mov test", "flag", 0x1C15BC, 0),
     (0x1C7FCA, "f3 0f 58 89 a8 00 00 00", "addss", "scale", 0, 0),
     (0x1C8084, "f3 0f 58 8f a8 00 00 00", "addss", "scale", 0, 0),
-    (0x3E2C34, "66 41 ff c2 66 44 89 53 0e", "inc mov", "flag", 0, 0),
+    (0x3E2C34, "66 41 ff c2 66 44 89 53 0e", "inc mov", "fadeinc", 0, 0),
     (0x3B35EA, "0f b6 0d 53 76 7b 00", "movzx", "audio", 0, 0),
     (0x3B3943, "0f b6 0d fa 72 7b 00", "movzx", "audio", 0, 0),
     (0x1B2587, "66 ff 83 8e 00 00 00", "inc", "mult", 0, 0),
@@ -121,10 +133,32 @@ def prove_sites(md, img, text, funcs):
         0x4B9D89: "48 8b cd e8 cf e3 ff ff",
         0x4B9D91: "f6 85 4c 0f 00 00 08",
         0x65C8A0: "48 3b 0d 99 f7 17 00 f2 75 12 48 c1 c1 10 66 f7 c1 ff ff f2 75 02 f2 c3",
+        # the layout counters' continuations: the count goes to a call
+        # (flags dead), then `count > length` wraps it to 0, so a count
+        # stepped twice past the length wraps on the same frame stock's would
+        0x1B258E: "48 8b cf e8 8a 66 00 00 0f bf c8 0f b7 83 8e 00 00 00 3b c1 7e 3b",
+        0x1B273D: "48 8b cf e8 0b 65 00 00 0f bf c8 0f b7 83 88 00 00 00 3b c1 7e 47",
+        0x1B289E: "48 8b cf e8 da 63 00 00 0f bf c8 0f b7 83 8c 00 00 00 3b c1 7e 38",
+        0x1B299E: "48 8b cf e8 0a 63 00 00 0f bf c8 0f b7 83 8a 00 00 00 3b c1 7e 38",
+        # the screen fade (3E2B60): rbx = this (mov rbx, rcx), its length
+        # +C read before the elapsed count +E; `length == elapsed` ends it;
+        # after the store eax is reloaded and the flags rewritten by test
+        0x3E2B82: "48 8b d9",
+        0x3E2B8D: "0f b7 49 0c 44 0f b7 53 0e",
+        0x3E2BAB: "66 41 3b ca 75 23",
+        0x3E2C3D: "0f b6 43 10 c7 45 a7 60 00 00 00 a8 10",
     }
     for at, hex_bytes in neighbors.items():
         raw = bytes.fromhex(hex_bytes)
         need(img[at:at + len(raw)] == raw, f"continuation changed at main+{at:X}")
+    # the fade's step path (3E2BD4..3E2C34) keeps rbx and writes neither +C nor +E
+    for i in decode(md, img, 0x3E2BD4, 0x3E2C34):
+        need(not i.group(capstone.CS_GRP_JUMP) and i.mnemonic != "call" and
+             "rbx" not in {i.reg_name(r) for r in i.regs_access()[1]} and
+             not (i.operands and i.operands[0].type == X.X86_OP_MEM and
+                  i.operands[0].mem.base == X.X86_REG_RBX and
+                  0xA <= i.operands[0].mem.disp <= 0xF),
+             f"screen fade step path changed at {i.address - BASE:X}")
     for start, end in ((0x1C0BD0, 0x1C0BF1), (0x1C15BC, 0x1C15D9)):
         body = decode(md, img, start, end)
         need(body[-1].mnemonic == "ret" and
@@ -170,6 +204,53 @@ class Pool:
     def count(self, slot):
         self.rel(b"\xff\x05", slot)
 
+    def make_fade(self, entered, rva, resume, skip):
+        # Motion_Advance moves the pose 1/F50 of the way to the motion's each
+        # tick (F50 = 60 Hz ticks left, then decremented). Under the frame
+        # clock the pose moves every frame by step / R, where R = F50 - phase
+        # is the time left from this frame's start, and F50 counts down on the
+        # frame a 60 Hz tick ends on, so R runs down continuously, the weight
+        # reaches 1 on the blend's last frame and EvalPose takes over at 0 as
+        # before. At an even 60 fps this is the stock 1/F50 every frame.
+        call = 0x4B9D82
+        need(resume == 0x4B9D65 and skip == 0x4B9D91, "fade exits moved")
+        self.cmp_zero(ACTIVE_MULT)
+        stock = self.branch(b"\x0f\x84")
+        self.cmp_zero(FADE_HOLD)
+        held = self.branch(b"\x0f\x85")
+        self.count(entered + 4)
+        self.emit(b"\x0f\x57\xc9")                  # xorps xmm1, xmm1
+        self.emit(b"\xf3\x48\x0f\x2a\xc9")          # cvtsi2ss xmm1, rcx
+        self.rel(b"\xf3\x0f\x5c\x0d", FADE_PHASE)    # subss xmm1, [phase]: R
+        self.rel(b"\xf3\x0f\x10\x05", FADE_STEP)     # movss xmm0, [step]
+        self.emit(b"\x0f\x2f\xc1")                  # comiss xmm0, xmm1
+        full = self.branch(b"\x0f\x83")             # jae: step >= R
+        self.emit(b"\xf3\x0f\x5e\xc1")              # divss xmm0, xmm1
+        self.emit(b"\x0f\x28\xc8")                  # movaps xmm1, xmm0
+        weighed = self.branch(b"\xe9")
+        self.land(full)
+        self.rel(b"\xf3\x0f\x10\x0d", ONE)           # movss xmm1, [1.0]
+        self.land(weighed)
+        # F50 counts down by the 60 Hz ticks that ended on this frame (two
+        # can, below 60 fps in a 30 Hz context), never below 0
+        self.rel(b"\x0f\xb6\x05", FADE_END)          # movzx eax, byte [ends]
+        self.emit(b"\x85\xc0")                      # test eax, eax
+        keep = self.branch(b"\x0f\x84")
+        self.emit(b"\x29\xc1")                      # sub ecx, eax
+        self.emit(b"\x79\x02\x31\xc9")              # jns; xor ecx, ecx
+        self.emit(b"\x89\x8d\x50\x0f\x00\x00")      # mov [rbp+F50], ecx
+        self.land(keep)
+        self.emit(b"\x89\xc8")                      # mov eax, ecx
+        self.emit(b"\x48\x89\xe9\x9d")              # mov rcx, rbp; popfq
+        self.jump(call)
+        self.land(stock)
+        self.count(entered + 4)
+        self.emit(b"\x9d")
+        self.jump(resume)
+        self.land(held)
+        self.emit(b"\x9d")
+        self.jump(skip)
+
     def make_stub(self, i, rva, raw, kind, skip, zero):
         resume = rva + len(raw)
         entered = COUNTERS + 8 * i
@@ -180,6 +261,8 @@ class Pool:
             self.emit(b"\x9d" + raw[:-2])  # popfq; mov/test ECX
             self.rel(b"\x0f\x84", zero, image=True)
             self.emit(b"\x9c")  # the original TEST flags are still live
+            self.make_fade(entered, rva, resume, skip)
+            return
 
         if kind == "scale":
             self.count(entered + 4)
@@ -212,9 +295,24 @@ class Pool:
             self.rel(raw[:3], FPS, image=True)
             self.jump(resume)
         else:
-            self.cmp_zero(SKIP_MULT if kind in ("mult", "fade") else SKIP_FLAG)
+            self.cmp_zero(SKIP_MULT if kind == "mult" else SKIP_FLAG)
             skipped = self.branch(b"\x0f\x85")
             self.count(entered + 4)
+            if kind in ("mult", "fadeinc"):
+                # a second 60 Hz tick starts on this frame
+                self.cmp_zero(AGAIN_MULT if kind == "mult" else AGAIN_FLAG)
+                once = self.branch(b"\x0f\x84")
+                if kind == "mult":
+                    self.emit(b"\x9d" + raw + raw)  # inc twice; flags dead (a call next)
+                else:
+                    # inc r10w; again only while short of the length +C, whose
+                    # `length == elapsed` test ends the fade; then the store
+                    self.emit(b"\x9d" + raw[:4] +
+                              b"\x66\x44\x3b\x53\x0c"    # cmp r10w, [rbx+0Ch]
+                              b"\x73\x04" + raw[:4] +      # jae; inc r10w
+                              raw[4:])
+                self.jump(resume)
+                self.land(once)
             self.emit(b"\x9d" + (b"" if kind == "fade" else raw))
             self.jump(resume)
             self.land(skipped)
@@ -260,7 +358,10 @@ def emit_header():
     for name, val in (
         ("ActiveFlag", ACTIVE_FLAG), ("SkipFlag", SKIP_FLAG),
         ("ActiveMult", ACTIVE_MULT), ("SkipMult", SKIP_MULT),
-        ("S60", S60), ("Vfc60", VFC60), ("CounterOffset", COUNTERS),
+        ("S60", S60), ("Vfc60", VFC60), ("FadeHold", FADE_HOLD), ("FadeEnd", FADE_END),
+        ("FadeStep", FADE_STEP), ("FadePhase", FADE_PHASE), ("One", ONE),
+        ("AgainFlag", AGAIN_FLAG), ("AgainMult", AGAIN_MULT),
+        ("CounterOffset", COUNTERS),
         ("CodeOffset", CODE), ("PoolSize", POOL_SIZE),
     ):
         lines.append(f"static constexpr uint32_t kVariableConsumers{name} = 0x{val:X};")

@@ -43,6 +43,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -50,6 +51,7 @@
 #include <initializer_list>
 #include <iterator>  // std::size
 #include <new>     // std::nothrow, for the shot's hand-off
+#include <string>  // OkamiPopInRoomTest's file names
 #include <vector>  // OkamiShotSelfTest's frames
 
 #include "frame_time_clock.h"
@@ -66,11 +68,13 @@ static void updateSlowFrame();  // defined with the frame-counter oscillators
 static void logFixState(const char* why);  // defined with the A/B mute flags
 static bool applyShadowMode(bool on);  // defined with the shadow mode byte
 static void updateTurnPairs();  // defined with the turn rate
+static void updateCameraFollow(bool on, float ts);  // defined with the camera follow
 static void updateSpeedFix();   // defined with the movement fixes; per tick under VariableDt
 static void updateIntegerSkips(uint32_t fc, bool dupFrame);  // data-only F1 gate
 static void updateMenuTransitions(uint32_t fc, bool dupFrame);  // M2 menu transitions: pool data and field watch, per tick
 static const char* menuTransitionState();
 static void updateWorldAnims(bool dupFrame);  // world animations: each group's per-tick pool data
+static void rescaleLiveVelocities(bool dupFrame);  // pl00 +E48, wp1b/wp1c, villager pushes: s_now / s_prev
 static void updateVariableConsumers(uint32_t fc, bool dupFrame);
 static void updateExactTriggers(bool dupFrame);  // exact triggers: the cut step and ACTIVE, per tick
 static const char* exactTriggerState();
@@ -321,9 +325,12 @@ struct Config {
     bool fixSlopeTerm = true;  // the unscaled half of the movement speed target
     bool fixAirAccel = true;   // airborne acceleration needs ts^2, not ts
     bool fixStickDrift = true; // the stick's steering in the wall recoil (+0x10E8), k^ts gain
-    int drawDistance = 1;      // placed objects' draw limit +D72 times this (1 = stock, max 6)
-    UINT drawKeyVk = 0;        // hotkey cycling the draw distance 1..6 in game (0 = none)
+    bool fixCameraFollow = true;  // the player camera's follow, pitch and distance blends at the stock rate
+    int drawDistance = 1;      // draw limit +D72 times this (1 = stock, max 6; 0 = auto: fog's end)
+    int drawMax = 32767;       // DrawDistanceMax: how far auto reaches at most (view depth units)
+    UINT drawKeyVk = 0;        // hotkey cycling the draw distance 1..6, auto in game (0 = none)
     char drawKeyName[32] = "None";
+    bool popInRoom = true;     // PopInRoom: areas load with room for the scenery the draw distance brings out
     bool sceneControl = false;  // [Scene] Control: run commands from okami_scene\cmd.txt
     bool fixEngineLimiter = true;  // the engine's own limiter half again above the rate at 60/120
     bool fixWorkerSpin = true;     // two engine worker loops sleep 1 ms between polls, not Sleep(0)
@@ -332,6 +339,18 @@ struct Config {
     bool skipIntro = true;         // the boot's CAPCOM / HEXA DRIVE / CRIWARE logos skipped
     bool fastLoading = true;       // area changes' loading screens run as fast as they load
     bool nativeResolution = true;  // above 4K, the top resolution is the display's own
+    bool playerContactShadow = false;  // scale the ordinary player footprint in the air
+    bool adaptiveBrushCurves = false;  // refine visible curves inside the stock vertex budget
+    bool denserGrass = false;         // an extra draw on visible grass only
+    bool painterlyWater = false;      // world-space strokes on selected surfaces
+    bool swimRipples = false;         // separate the native swim ring layers
+    bool sceneryAtScreenEdges = false;  // wider automatic streaming for the edges of the view
+    bool fixSoundPan = true;       // positioned mono sound effects panned by the game's own curve
+    bool fixSoundPitch = true;     // sound effects start at their pitch, not a tick later or never
+    bool fixBgmFades = true;       // layered music crossfades take their stock time at any rate
+    bool sincResampler = false;    // a windowed sinc instead of CRI's linear interpolation
+    int audioBufferMs = 0;         // CRI's WASAPI buffer in ms (0 = as shipped, 67 ms)
+    bool customMusic = true;       // stream the music from data_pc\bgm\hq00.afs2 when it exists
     bool fixAirGates = true;   // per-tick speed thresholds in the jump path
     bool fixHoistDecay = true; // speed damps whose factor sits in a register
     bool fixTurnRate = true;   // the angular approach every actor turns with
@@ -574,15 +593,24 @@ static void loadConfig() {
     g_cfg.fixSlopeTerm = GetPrivateProfileIntA(sec, "FixSlopeTerm", 1, ini) != 0;
     g_cfg.fixAirAccel = GetPrivateProfileIntA(sec, "FixAirAccel", 1, ini) != 0;
     g_cfg.fixStickDrift = GetPrivateProfileIntA(sec, "FixStickDrift", 1, ini) != 0;
+    g_cfg.fixCameraFollow = GetPrivateProfileIntA(sec, "FixCameraFollow", 1, ini) != 0;
+    // 0 (or "auto", which reads as 0) = auto: fogged objects out to the fog's end
     g_cfg.drawDistance = (int)GetPrivateProfileIntA(sec, "DrawDistance", 1, ini);
-    if (g_cfg.drawDistance < 1) {
+    if (g_cfg.drawDistance < 0) {
         g_cfg.drawDistance = 1;
     } else if (g_cfg.drawDistance > 6) {
         g_cfg.drawDistance = 6;  // 5000 x 6 still fits the 16-bit compares
     }
+    g_cfg.drawMax = (int)GetPrivateProfileIntA(sec, "DrawDistanceMax", 32767, ini);
+    if (g_cfg.drawMax < 1000) {
+        g_cfg.drawMax = 1000;
+    } else if (g_cfg.drawMax > 32767) {
+        g_cfg.drawMax = 32767;  // the view depth the culls compare is a 16-bit word
+    }
     GetPrivateProfileStringA(sec, "DrawDistanceKey", "None", g_cfg.drawKeyName,
                              sizeof(g_cfg.drawKeyName), ini);
     g_cfg.drawKeyVk = parseVk(g_cfg.drawKeyName);
+    g_cfg.popInRoom = GetPrivateProfileIntA(sec, "PopInRoom", 1, ini) != 0;
     if (!g_cfg.drawKeyVk && !isNoKeyName(g_cfg.drawKeyName)) {
         logf("config: DrawDistanceKey=%s is not a key name, off", g_cfg.drawKeyName);
     } else if (g_cfg.drawKeyVk && g_cfg.drawKeyVk == g_cfg.toggleVk) {
@@ -647,6 +675,18 @@ static void loadConfig() {
     g_cfg.skipIntro = GetPrivateProfileIntA(sec, "SkipIntro", 1, ini) != 0;
     g_cfg.fastLoading = GetPrivateProfileIntA(sec, "FastLoading", 1, ini) != 0;
     g_cfg.nativeResolution = GetPrivateProfileIntA(sec, "NativeResolution", 1, ini) != 0;
+    g_cfg.playerContactShadow = GetPrivateProfileIntA(sec, "PlayerContactShadow", 0, ini) == 1;
+    g_cfg.adaptiveBrushCurves = GetPrivateProfileIntA(sec, "AdaptiveBrushCurves", 0, ini) == 1;
+    g_cfg.denserGrass = GetPrivateProfileIntA(sec, "DenserGrass", 0, ini) == 1;
+    g_cfg.painterlyWater = GetPrivateProfileIntA(sec, "PainterlyWater", 0, ini) == 1;
+    g_cfg.swimRipples = GetPrivateProfileIntA(sec, "SwimRipples", 0, ini) == 1;
+    g_cfg.sceneryAtScreenEdges = GetPrivateProfileIntA(sec, "SceneryAtScreenEdges", 0, ini) == 1;
+    g_cfg.fixSoundPan = GetPrivateProfileIntA(sec, "FixSoundPan", 1, ini) != 0;
+    g_cfg.fixSoundPitch = GetPrivateProfileIntA(sec, "FixSoundPitch", 1, ini) != 0;
+    g_cfg.fixBgmFades = GetPrivateProfileIntA(sec, "FixBgmFades", 1, ini) != 0;
+    g_cfg.sincResampler = GetPrivateProfileIntA(sec, "SincResampler", 0, ini) != 0;
+    g_cfg.audioBufferMs = GetPrivateProfileIntA(sec, "AudioBufferMs", 0, ini);
+    g_cfg.customMusic = GetPrivateProfileIntA(sec, "CustomMusic", 1, ini) != 0;
     // These live in [Harness], not [Main]. Reading them from the wrong section
     // is silent: every default here equals the value the ini documents, so the
     // keys appear to work and simply ignore anything you set them to.
@@ -671,13 +711,15 @@ static void loadConfig() {
     logf("config: DefaultFps=%d ToggleKey=%s (vk 0x%02X) RequireFocus=%d Beep=%d "
          "SyncInterval=%u StatusInterval=%d Fixes=%d FixToggleKey=%s FixMenus=%d "
          "FixHud=%d FixEffects=%d ExtraGates=%s Probes=%s WatchBytes=%s GateTrace=%d "
-         "HalfRateTasks=%s ProxyDll=%s DrawDistance=%d DrawDistanceKey=%s VariableDt=%d TargetFps=%d",
+         "HalfRateTasks=%s ProxyDll=%s DrawDistance=%d DrawDistanceMax=%d DrawDistanceKey=%s PopInRoom=%d "
+         "VariableDt=%d TargetFps=%d",
          g_cfg.defaultFps, g_cfg.toggleName, g_cfg.toggleVk, (int)g_cfg.requireFocus,
          (int)g_cfg.beep, g_cfg.syncInterval, g_cfg.statusInterval,
          (int)g_cfg.fixes, g_cfg.fixToggleName, (int)g_cfg.fixMenus, (int)g_cfg.fixHud,
          (int)g_cfg.fixEffects, g_cfg.extraGates, g_cfg.probes, g_cfg.watchBytes,
          g_cfg.gateTrace, g_cfg.halfRateTasks,
-         g_cfg.proxyDll[0] ? g_cfg.proxyDll : "(system)", g_cfg.drawDistance, g_cfg.drawKeyName,
+         g_cfg.proxyDll[0] ? g_cfg.proxyDll : "(system)", g_cfg.drawDistance, g_cfg.drawMax,
+         g_cfg.drawKeyName, (int)g_cfg.popInRoom,
          (int)g_cfg.variableDt, g_cfg.targetFps);
     // The line above predates the patch families and names none of them, so a
     // log could not say which fixes were even enabled -- and the ini in the game
@@ -698,7 +740,8 @@ static void loadConfig() {
          " HumanAnims=%d Particles=%d Emitters=%d TurnLimits=%d ScenerySway=%d"
          " ObjectAnims=%d ModeQuantities=%d MenuRepeat=%d EnemyClocks=%d MenuScroll=%d"
          " TurnSteps=%d FlagQuantities=%d SkipWindow=%d PlayerAnims=%d)"
-         " TaskWaits=%d",
+         " TaskWaits=%d CameraFollow=%d SoundPan=%d SoundPitch=%d BgmFades=%d"
+         " SincResampler=%d AudioBufferMs=%d CustomMusic=%d",
          (int)g_cfg.fixHoistDecay, (int)g_cfg.fixTurnRate, (int)g_cfg.fixFrameClocks,
          (int)g_cfg.fixDayClock, (int)g_cfg.brushWatch, (int)g_cfg.enemyWatch,
          (int)g_cfg.fixMenuTransitions,
@@ -708,7 +751,9 @@ static void loadConfig() {
          (int)g_cfg.fixObjectAnims, (int)g_cfg.fixModeQuantities, (int)g_cfg.fixMenuRepeat,
          (int)g_cfg.fixEnemyClocks, (int)g_cfg.fixMenuScroll, (int)g_cfg.fixTurnSteps,
          (int)g_cfg.fixFlagQuantities, (int)g_cfg.fixSkipWindow, (int)g_cfg.fixPlayerAnims,
-         (int)g_cfg.fixTaskWaits);
+         (int)g_cfg.fixTaskWaits, (int)g_cfg.fixCameraFollow, (int)g_cfg.fixSoundPan,
+         (int)g_cfg.fixSoundPitch, (int)g_cfg.fixBgmFades, (int)g_cfg.sincResampler,
+         g_cfg.audioBufferMs, (int)g_cfg.customMusic);
     // echoed because they come from a different ini section, and a key read
     // from the wrong section fails silently by falling back to its default
     logf("harness config: Passthrough=%d Harness=%d HarnessKey=%s (vk 0x%X) HarnessStick=%d",
@@ -1533,6 +1578,9 @@ static void paceFrame() {
         g_pace.epoch = 0;
         g_frameLate = g_framePast = -1;
         g_lastWake = qpc();
+        if (fastLoadFrame()) {
+            InterlockedIncrement(&g_fastLoadFrames);  // a shown one (the log's count)
+        }
         return;
     }
     if (fastLoadFrame()) {
@@ -4900,24 +4948,36 @@ static const char kNearWhenMapped[] = "when main.dll mapped, before its code ran
 static volatile LONG g_ldrCalls = 0;  // for the self-test: notifications seen
 static wchar_t g_ldrLast[32];         // and the last one's name
 
+static void kernelPoolMapped(uint8_t* base);  // pop_in_runtime.h: flower_kernel's default heap
+
+static bool ldrNameIs(const LdrName* name, const wchar_t* want, size_t n) {
+    if (!name || !name->buf || name->len != n * 2) {
+        return false;
+    }
+    for (size_t i = 0; i < n; i++) {
+        wchar_t c = name->buf[i];
+        if ((c >= L'A' && c <= L'Z' ? c + 32 : c) != want[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static VOID CALLBACK onDllNotification(ULONG reason, const LdrDllData* d, void*) {
-    static const wchar_t kName[] = L"main.dll";
     InterlockedIncrement(&g_ldrCalls);
     if (d && d->baseName && d->baseName->buf) {
         size_t n = d->baseName->len / 2 < 31 ? d->baseName->len / 2 : 31;
         memcpy(g_ldrLast, d->baseName->buf, n * 2);
         g_ldrLast[n] = 0;
     }
-    if (reason != 1 || !d || !d->baseName || !d->baseName->buf || d->baseName->len != 16) {
-        return;  // 1: loaded; 16 bytes: 8 wide characters
+    if (reason != 1 || !d) {
+        return;  // 1: loaded
     }
-    for (int i = 0; i < 8; i++) {
-        wchar_t c = d->baseName->buf[i];
-        if ((c >= L'A' && c <= L'Z' ? c + 32 : c) != kName[i]) {
-            return;
-        }
+    if (ldrNameIs(d->baseName, L"main.dll", 8)) {
+        nearPrime((const uint8_t*)d->base, d->size, kNearWhenMapped);
+    } else if (ldrNameIs(d->baseName, L"flower_kernel.dll", 17)) {
+        kernelPoolMapped((uint8_t*)d->base);
     }
-    nearPrime((const uint8_t*)d->base, d->size, kNearWhenMapped);
 }
 
 // From DllMain: the caves' first chunk now if main.dll is already mapped (we
@@ -5054,10 +5114,18 @@ static int writeGroup(const GroupWrite* w, int n) {
 // SuspendThread only asks; GetThreadContext waits for the suspension to take
 // effect, so every thread's stopping point is read here, into g_susRip.
 static HANDLE g_susThreads[2048];
-static DWORD64 g_susRip[2048];
+static DWORD g_susTid[std::size(g_susThreads)];
+static DWORD64 g_susRip[std::size(g_susThreads)];
 static int g_susCount = 0;
 
-static bool suspendOthers() {
+struct SuspendFailure {
+    const char* stage;
+    DWORD tid, error;
+};
+
+// Record the first error before cleanup can change GetLastError. Even on
+// failure the caller must resumeOthers() before logging or trying again.
+static bool suspendOthers(SuspendFailure* failure = nullptr) {
     g_susCount = 0;
     if (g_faultLoop) {
         // Offline: nothing in a self-test's process runs main.dll, and a
@@ -5067,33 +5135,50 @@ static bool suspendOthers() {
         return true;
     }
     bool all = true;
+    auto fail = [&](const char* stage, DWORD tid, DWORD error) {
+        if (all && failure) {
+            *failure = {stage, tid, error};
+        }
+        all = false;
+    };
     DWORD pid = GetCurrentProcessId(), me = GetCurrentThreadId();
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap == INVALID_HANDLE_VALUE) {
+        fail("CreateToolhelp32Snapshot", 0, GetLastError());
         return false;
     }
-    THREADENTRY32 te;
-    te.dwSize = sizeof(te);
-    BOOL first = Thread32First(snap, &te);
-    all &= first != FALSE;
-    for (BOOL ok = first; ok; ok = Thread32Next(snap, &te)) {
+    THREADENTRY32 te = {};
+    for (bool first = true;; first = false) {
+        te.dwSize = sizeof(te);
+        if (!(first ? Thread32First(snap, &te) : Thread32Next(snap, &te))) {
+            DWORD error = GetLastError();
+            if (first || error != ERROR_NO_MORE_FILES) {
+                fail(first ? "Thread32First" : "Thread32Next", 0, error);
+            }
+            break;
+        }
+        if (te.dwSize < offsetof(THREADENTRY32, th32OwnerProcessID) + sizeof(te.th32OwnerProcessID)) {
+            fail("short THREADENTRY32", 0, ERROR_INVALID_DATA);
+            break;
+        }
         if (te.th32OwnerProcessID != pid || te.th32ThreadID == me) {
             continue;
         }
         if (g_susCount >= (int)(sizeof(g_susThreads) / sizeof(g_susThreads[0]))) {
-            all = false;
+            fail("thread capacity", te.th32ThreadID, ERROR_INSUFFICIENT_BUFFER);
             break;
         }
         HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, te.th32ThreadID);
         if (!h) {
-            all = false;
+            fail("OpenThread", te.th32ThreadID, GetLastError());
             continue;
         }
         if (SuspendThread(h) == (DWORD)-1) {
-            all = false;
+            fail("SuspendThread", te.th32ThreadID, GetLastError());
             CloseHandle(h);
             continue;
         }
+        g_susTid[g_susCount] = te.th32ThreadID;
         g_susThreads[g_susCount++] = h;
     }
     CloseHandle(snap);
@@ -5101,8 +5186,13 @@ static bool suspendOthers() {
         CONTEXT c;
         memset(&c, 0, sizeof(c));
         c.ContextFlags = CONTEXT_CONTROL;
-        g_susRip[i] = GetThreadContext(g_susThreads[i], &c) ? c.Rip : 0;
-        all &= g_susRip[i] != 0;
+        if (!GetThreadContext(g_susThreads[i], &c)) {
+            fail("GetThreadContext", g_susTid[i], GetLastError());
+            c.Rip = 0;
+        } else if (!c.Rip) {
+            fail("zero RIP", g_susTid[i], ERROR_INVALID_DATA);
+        }
+        g_susRip[i] = c.Rip;
     }
     return all;
 }
@@ -5286,8 +5376,18 @@ static bool applyShadowMode(bool on) {
     }
     uint8_t* main = g_eng.main;
     volatile uint8_t* real = g_eng.modeByte;
+    bool pauseFail = false;
+    SuspendFailure lastFailure{};
     for (int attempt = 0; attempt < 200; attempt++) {
-        suspendOthers();
+        SuspendFailure failure{};
+        if (!suspendOthers(&failure)) {
+            resumeOthers();
+            pauseFail = true;
+            lastFailure = failure;
+            Sleep(1);
+            continue;
+        }
+        pauseFail = false;
         // A thread stopped past the first instruction of a window would resume
         // in the middle of the jump. Only possible going on: once the jump is
         // in, the int3 fill after it is never reached.
@@ -5327,7 +5427,12 @@ static bool applyShadowMode(bool on) {
         }
         return true;
     }
-    logf("shadow mode: a thread stayed inside a memset return window; not switched on");
+    if (pauseFail) {
+        logf("shadow mode: %s (tid %lu, error %lu); not switched %s", lastFailure.stage,
+             lastFailure.tid, lastFailure.error, on ? "on" : "off");
+    } else {
+        logf("shadow mode: a thread stayed inside a memset return window; not switched on");
+    }
     return false;
 }
 
@@ -5587,7 +5692,8 @@ static void installStickDrift(uint8_t*& cur, uint8_t* end, float* scale) {
          " 0x2C, 0x48)", g_stickDriftDone, drifts, (double)k);
 }
 
-// Draw distance (ini DrawDistance: 1 = stock, up to 6; DrawDistanceKey cycles it)
+// Draw distance (ini DrawDistance: 1 = stock, up to 6, 0 = auto; DrawDistanceKey
+// cycles 1 -> ... -> 6 -> auto -> 1)
 //
 // A placed model (cModel and every class under it: the scenery objects, grass
 // tufts, cObjBase) is drawn while its view depth (3E5F50: the camera-space z of
@@ -5598,15 +5704,35 @@ static void installStickDrift(uint8_t*& cur, uint8_t* end, float* scale) {
 // multiplies the limit where these read it, so objects are drawn, fade out
 // and keep updating out to k times their distance. Every reader of +D72 in
 // the game was read by hand (tools/verify_draw_distance.py re-scans for them):
-// these seven scale; the other eleven stay as shipped: copies of a parent's
+// these eight scale; the other ten stay as shipped: copies of a parent's
 // limit into a child (27324C, 3899AA, 3903F3; scaling them would square k), a
-// floor of 2000 (5AB731), the fade width's setup (207F21), and sound and
-// activity ranges (21BF18, 21C04F, 227A45, 22C673, 22DA94, 2FE54C). 227A45 is
-// ut90's: its +110A only starts, switches and stops its looping sound 0x2A8.
+// floor of 2000 (5AB731), the fade width's setup (207F21), and activity ranges
+// (21BF18, 21C04F, 227A45, 22C673, 22DA94). 227A45 is ut90's: its +110A only
+// starts, switches and kills its effect 0x2A8. 2FE54C is gtfe's (the Mermaid
+// Spring's): it spawns the spring's effect (2/0x75) only within +D72 of the
+// player, so a scaled model would show without it; it scales with the rest.
 // The 304 classes with a cull of their own in slot 5 reach 20F1D0 from it, or
 // never cull by distance at all (cModel's own 20D030 tests the frustum, ut9a's
 // 22A300 the frustum after a few flags, et00's 2E1620 one flag bit), so these
-// seven cover every placed model's distance.
+// cover every placed model's distance.
+//
+// Auto (DrawDistance=0): a fogged object's limit becomes
+//   max(D72 * k, min(fogEnd + D74, DrawDistanceMax))
+// with k = 1, so its fade lands past the fog's end, where the fog is opaque.
+// The fog: Mesh_SetupFog (3E3A90) writes f = saturate((end - w) / (end -
+// start)) into the vertex shader's constants and the pixel shaders blend
+// lerp(fog colour, colour, f): at the fog's end an object is the fog's colour.
+// Model_FogCull (20BBF0) already drops rigid parts past the end of their fog
+// set, 20C869 skinned models, so nothing fogged-out is drawn past it. An
+// object counts as fogged unless the fog is off (B6ACC4 bit 3), the fog's end
+// is garbage (not above its start, not in 1..10^7), its +D7E picks an override
+// fog, any part it draws (+D48, next at +5F8; part flag +70 bit 0 clear) has
+// part flag bit 1, 17, 18, 21 or 28 (no fog, another fog set), or it draws no
+// part. Such an object keeps D72 * k: drawn without fog it would show sharp at
+// the fog's end and pop.
+// Limits of 0 or below are left alone. The stubs read the fog live (main+
+// B699C0/C4, through the loads at 3E3CD3/3E3CDB), so time of day, areas and
+// event fog all apply at once.
 //
 // What still limits it: the camera's far plane is 60000 (48326D), well past
 // 5000 x 6; the fog is per area (start main+B699C0, end +B699C4), and the
@@ -5620,6 +5746,7 @@ static const uint32_t kDrawDistanceSites[][2] = {
     {0x20C7BB, 0x20C7C3},  // 20C620's draw registration and LOD depth: movsx r9d
     {0x213D7B, 0x213D83},  // ut04's own fade band (213D50): movsx r8d
     {0x2E337D, 0x2E3384},  // et08's update, run while within the limit: movzx eax
+    {0x2FE54C, 0x2FE553},  // gtfe's effect, spawned within the limit: movsx eax, word [rdi+D72]
 };
 static const uint8_t kDrawDistanceOrig[][8] = {
     {0x66, 0x3B, 0x83, 0x72, 0x0D, 0x00, 0x00},
@@ -5629,42 +5756,196 @@ static const uint8_t kDrawDistanceOrig[][8] = {
     {0x44, 0x0F, 0xBF, 0x8B, 0x72, 0x0D, 0x00, 0x00},
     {0x44, 0x0F, 0xBF, 0x83, 0x72, 0x0D, 0x00, 0x00},
     {0x0F, 0xB7, 0x87, 0x72, 0x0D, 0x00, 0x00},
+    {0x0F, 0xBF, 0x87, 0x72, 0x0D, 0x00, 0x00},
 };
+// The cave's first 16 bytes: the factor k, the auto switch, DrawDistanceMax.
 static int32_t* g_drawFactor = nullptr;  // the k the stubs multiply by
+static int32_t* g_drawAuto = nullptr;    // 1 = auto (k is then 1)
+static int32_t* g_drawMaxSlot = nullptr; // auto's ceiling, 1000..32767
 static int g_drawDistanceDone = 0;
+// What the auto tail reads in main.dll: the fog's start and end (the floats
+// 3E3CD3/3E3CDB load) and the flags whose bit 3 turns the fog off (20BC15).
+static const uint8_t* g_drawFogStartAt = nullptr;
+static const uint8_t* g_drawFogEndAt = nullptr;
+static const uint8_t* g_drawFogOffAt = nullptr;
+
+// The part flags (+70) that keep an object off auto when a part drawn has
+// one: 1 / 17 / 18 / 28 another fog set, 21 no fog. A part with bit 0 is not
+// drawn at all (the part draws 20BBF0, 20C220, 20C4A0, 20C520, 3E3E90 and
+// 3E4030 return on it, 20C5D0's loop skips it), so its flags don't count;
+// Kamiki's trees (vt17) hide the cut end of the trunk that way. An object
+// needs one part drawn.
+static const uint32_t kDrawPartHidden = 0x1u;
+static const uint32_t kDrawNoAutoPartFlags = 0x10260002u;
+
+// x64 encoding for the stubs: reg-field / base registers by number (0 rax ..
+// 15 r15); bases are never rsp or r12 (no SIB).
+struct StubAsm {
+    uint8_t* code;
+    size_t n = 0;
+    explicit StubAsm(uint8_t* c) : code(c) {}
+    void b(uint8_t v) { code[n++] = v; }
+    void d(int32_t v) { memcpy(code + n, &v, 4); n += 4; }
+    void rex(bool w, int r, int base) {
+        uint8_t x = (uint8_t)(0x40 | (w ? 8 : 0) | ((r & 8) ? 4 : 0) | ((base & 8) ? 1 : 0));
+        if (x != 0x40) {
+            b(x);
+        }
+    }
+    // op reg, [base + disp32]
+    void mem(bool w, std::initializer_list<uint8_t> op, int reg, int base, int32_t disp) {
+        rex(w, reg, base);
+        for (uint8_t o : op) b(o);
+        b((uint8_t)(0x80 | ((reg & 7) << 3) | (base & 7)));
+        d(disp);
+    }
+    // op reg, reg2 (ModRM reg = reg, rm = rm)
+    void rr(bool w, std::initializer_list<uint8_t> op, int reg, int rm) {
+        rex(w, reg, rm);
+        for (uint8_t o : op) b(o);
+        b((uint8_t)(0xC0 | ((reg & 7) << 3) | (rm & 7)));
+    }
+    // op reg, [rip -> target], with `imm` immediate bytes after the displacement
+    void rip(std::initializer_list<uint8_t> prefix, std::initializer_list<uint8_t> op, int reg,
+             const void* target, size_t imm) {
+        for (uint8_t p : prefix) b(p);
+        rex(false, reg, 0);
+        for (uint8_t o : op) b(o);
+        b((uint8_t)(0x05 | ((reg & 7) << 3)));
+        d((int32_t)((const uint8_t*)target - (code + n + 4 + imm)));
+    }
+    void push(int r) { if (r & 8) b(0x41); b((uint8_t)(0x50 | (r & 7))); }
+    void pop(int r) { if (r & 8) b(0x41); b((uint8_t)(0x58 | (r & 7))); }
+    // jcc rel32 to a label patched later; returns the displacement's offset
+    size_t jcc(uint8_t cc) { b(0x0F); b((uint8_t)(0x80 | cc)); size_t at = n; d(0); return at; }
+    size_t jmp() { b(0xE9); size_t at = n; d(0); return at; }
+    void land(size_t at) { int32_t v = (int32_t)(n - (at + 4)); memcpy(code + at, &v, 4); }
+    void to(size_t target) { b(0xE9); d((int32_t)(target - (n + 4))); }
+    void jccTo(uint8_t cc, size_t target) {
+        b(0x0F); b((uint8_t)(0x80 | cc)); d((int32_t)(target - (n + 4)));
+    }
+};
+enum { kCcE = 4, kCcNe = 5, kCcLe = 0xE, kCcG = 0xF };
+
+// Auto's tail: limit (register L, 32-bit, D72 * k so far) of the object at
+// base B raised to min(fogEnd + D74, max) when the object is fogged. Two
+// scratch registers, pushed and popped; the flags it leaves are not the
+// shipped ones (each site's flags are dead or set again after it).
+static void emitAutoTail(StubAsm& a, int L, int B) {
+    int s[2], ns = 0;
+    static const int pool[] = {2, 6, 7, 8, 9, 10, 11};  // rdx rsi rdi r8 r9 r10 r11
+    for (int r : pool) {
+        if (r != L && r != B && ns < 2) {
+            s[ns++] = r;
+        }
+    }
+    const int S1 = s[0], S2 = s[1];
+    a.rr(false, {0x85}, L, L);                                   // test L, L
+    size_t done1 = a.jcc(kCcLe);                                 // limits <= 0: as they are
+    a.rip({}, {0x83}, 7, g_drawAuto, 1);                         // cmp dword [auto], 0
+    a.b(0x00);
+    size_t done2 = a.jcc(kCcE);
+    a.push(S1);
+    a.push(S2);
+    a.rip({}, {0xF6}, 0, g_drawFogOffAt, 1);                     // test byte [fog off], 8
+    a.b(0x08);
+    size_t out1 = a.jcc(kCcNe);
+    a.mem(true, {0x8B}, S1, B, 0xD48);                           // mov S1, [B+D48]: the parts
+    a.rr(true, {0x85}, S1, S1);
+    size_t out2 = a.jcc(kCcE);                                   // none: nothing fogged
+    a.b(0xB8 | (S2 & 7));                                        // mov S2d, 64 (REX.B below)
+    if (S2 & 8) {
+        a.n--;
+        a.b(0x41);
+        a.b((uint8_t)(0xB8 | (S2 & 7)));
+    }
+    a.d(64);                                                     // (bit 16: a part drawn)
+    size_t scan = a.n;
+    a.mem(false, {0xF7}, 0, S1, 0x70);                           // test dword [S1+70], hidden
+    a.d((int32_t)kDrawPartHidden);
+    size_t hidden = a.jcc(kCcNe);                                // not drawn: its flags don't count
+    a.mem(false, {0xF7}, 0, S1, 0x70);                           // test dword [S1+70], mask
+    a.d((int32_t)kDrawNoAutoPartFlags);
+    size_t out3 = a.jcc(kCcNe);
+    a.rr(false, {0x81}, 1, S2);                                  // or S2d, 0x10000
+    a.d(0x10000);
+    a.land(hidden);
+    a.mem(true, {0x8B}, S1, S1, 0x5F8);                          // mov S1, [S1+5F8]: next part
+    a.rr(true, {0x85}, S1, S1);
+    size_t scanned = a.jcc(kCcE);
+    a.rr(false, {0xFF}, 1, S2);                                  // dec S2d
+    a.rr(false, {0xF7}, 0, S2);                                  // test S2d, 0xFFFF
+    a.d(0xFFFF);
+    a.jccTo(kCcNe, scan);
+    size_t out4 = a.jmp();                                       // more than 64 parts: as is
+    a.land(scanned);
+    a.rr(false, {0xF7}, 0, S2);                                  // test S2d, 0x10000
+    a.d(0x10000);
+    size_t out9 = a.jcc(kCcE);                                   // every part hidden: as is
+    a.mem(false, {0x80}, 7, B, 0xD7E);                           // cmp byte [B+D7E], 0
+    a.b(0x00);
+    size_t out5 = a.jcc(kCcNe);                                  // an override fog
+    a.rip({0xF3}, {0x0F, 0x2C}, S1, g_drawFogEndAt, 0);          // cvttss2si S1d, [fog end]
+    a.rip({0xF3}, {0x0F, 0x2C}, S2, g_drawFogStartAt, 0);        // cvttss2si S2d, [fog start]
+    a.rr(false, {0x39}, S2, S1);                                 // cmp S1d, S2d
+    size_t out6 = a.jcc(kCcLe);                                  // end <= start (or NaN)
+    a.rr(false, {0x83}, 7, S1);                                  // cmp S1d, 0
+    a.b(0x00);
+    size_t out7 = a.jcc(kCcLe);
+    a.rr(false, {0x81}, 7, S1);                                  // cmp S1d, 10000000
+    a.d(10000000);
+    size_t out8 = a.jcc(kCcG);
+    a.mem(false, {0x0F, 0xB6}, S2, B, 0xD74);                    // movzx S2d, byte [B+D74]
+    a.rr(false, {0x01}, S2, S1);                                 // add S1d, S2d
+    a.rip({}, {0x3B}, S1, g_drawMaxSlot, 0);                     // cmp S1d, [max]
+    size_t capped = a.jcc(kCcLe);
+    a.rip({}, {0x8B}, S1, g_drawMaxSlot, 0);                     // mov S1d, [max]
+    a.land(capped);
+    a.rr(false, {0x39}, S1, L);                                  // cmp L, S1d
+    a.rr(false, {0x0F, 0x4C}, L, S1);                            // cmovl L, S1d
+    for (size_t o : {out1, out2, out3, out4, out5, out6, out7, out8, out9}) {
+        a.land(o);
+    }
+    a.pop(S2);
+    a.pop(S1);
+    a.land(done1);
+    a.land(done2);
+}
 
 // One stub per site, then a jump back:
-//   movsx r32, word [B+D72]   as shipped, then imul r32, dword [k]: the 32-bit
-//                             compares after it see D72 * k;
-//   movzx eax, word [B+D72]   as shipped, then imul eax, [k], capped at 0x7FFF
-//                             for the 16-bit compare that reads ax next;
+//   movsx r32, word [B+D72]   as shipped, then imul r32, dword [k], then the
+//                             auto tail: the 32-bit compares after it see the
+//                             new limit;
+//   movzx eax, word [B+D72]   as shipped, imul eax, [k], the auto tail, capped
+//                             at 0x7FFF for the 16-bit compare that reads ax
+//                             next;
 //   cmp ax, word [B+D72]      push rcx; movsx ecx, word [B+D72]; imul ecx, [k];
-//                             clamped to [-0x8000, 0x7FFF]; cmp ax, cx; pop rcx:
-//                             the shipped compare's flags against D72 * k.
-// The flags a load stub's imul leaves are dead: at each of those sites the next
-// flag writer comes before any reader (tools/verify_draw_distance.py checks it).
+//                             the auto tail; clamped to [-0x8000, 0x7FFF];
+//                             cmp ax, cx; pop rcx: the shipped compare's flags
+//                             against the new limit.
+// The flags a load stub leaves are dead: at each of those sites the next flag
+// writer comes before any reader (tools/verify_draw_distance.py checks it).
+// With auto off the tail is test, jle, cmp, je: k = 1 computes what the game
+// does.
 static size_t emitDrawStub(uint8_t* code, const uint8_t* orig, size_t len) {
-    size_t n = 0;
-    auto rel32 = [&](const void* target) {
-        int32_t d = (int32_t)((const uint8_t*)target - (code + n + 4));
-        memcpy(code + n, &d, 4);
-        n += 4;
-    };
+    StubAsm a(code);
+    auto rel32 = [&](const void* target) { a.d((int32_t)((const uint8_t*)target - (code + a.n + 4))); };
     if (len == 7 && orig[0] == 0x66 && orig[1] == 0x3B) {
         uint8_t modrm = orig[2];
         if ((modrm & 0xC0) != 0x80 || (modrm & 0x38) != 0 || (modrm & 7) == 1 || (modrm & 7) == 4) {
             return 0;
         }
-        code[n++] = 0x51;                                     // push rcx
-        code[n++] = 0x0F;
-        code[n++] = 0xBF;
-        code[n++] = (uint8_t)((modrm & 0xC7) | 0x08);         // movsx ecx, word [B+disp]
-        memcpy(code + n, orig + 3, 4);
-        n += 4;
-        code[n++] = 0x0F;
-        code[n++] = 0xAF;
-        code[n++] = 0x0D;                                     // imul ecx, [rip+k]
+        a.b(0x51);                                            // push rcx
+        a.b(0x0F);
+        a.b(0xBF);
+        a.b((uint8_t)((modrm & 0xC7) | 0x08));                // movsx ecx, word [B+disp]
+        memcpy(code + a.n, orig + 3, 4);
+        a.n += 4;
+        a.b(0x0F);
+        a.b(0xAF);
+        a.b(0x0D);                                            // imul ecx, [rip+k]
         rel32(g_drawFactor);
+        emitAutoTail(a, 1, modrm & 7);
         static const uint8_t clamp[] = {
             0x81, 0xF9, 0xFF, 0x7F, 0x00, 0x00,  // cmp ecx, 0x7FFF
             0x7E, 0x05,                          // jle +5
@@ -5675,9 +5956,9 @@ static size_t emitDrawStub(uint8_t* code, const uint8_t* orig, size_t len) {
             0x66, 0x39, 0xC8,                    // cmp ax, cx
             0x59,                                // pop rcx
         };
-        memcpy(code + n, clamp, sizeof(clamp));
-        n += sizeof(clamp);
-        return n;
+        memcpy(code + a.n, clamp, sizeof(clamp));
+        a.n += sizeof(clamp);
+        return a.n;
     }
     size_t op = orig[0] == 0x44 ? 1 : 0;
     if (len != 7 + op || orig[op] != 0x0F || (orig[op + 1] != 0xBF && orig[op + 1] != 0xB7) ||
@@ -5686,37 +5967,95 @@ static size_t emitDrawStub(uint8_t* code, const uint8_t* orig, size_t len) {
     }
     bool zx = orig[op + 1] == 0xB7;
     int reg = ((orig[op + 2] >> 3) & 7) + (op ? 8 : 0);
+    int base = orig[op + 2] & 7;
     if (zx && reg != 0) {
         return 0;  // the cap below is written for eax
     }
     memcpy(code, orig, len);                                  // the load, as shipped
-    n = len;
+    a.n = len;
     if (reg >= 8) {
-        code[n++] = 0x44;
+        a.b(0x44);
     }
-    code[n++] = 0x0F;
-    code[n++] = 0xAF;
-    code[n++] = (uint8_t)(((reg & 7) << 3) | 5);              // imul r32, [rip+k]
+    a.b(0x0F);
+    a.b(0xAF);
+    a.b((uint8_t)(((reg & 7) << 3) | 5));                     // imul r32, [rip+k]
     rel32(g_drawFactor);
+    emitAutoTail(a, reg, base);
     if (zx) {
         static const uint8_t cap[] = {
             0x3D, 0xFF, 0x7F, 0x00, 0x00,  // cmp eax, 0x7FFF
             0x76, 0x05,                    // jbe +5
             0xB8, 0xFF, 0x7F, 0x00, 0x00,  // mov eax, 0x7FFF
         };
-        memcpy(code + n, cap, sizeof(cap));
-        n += sizeof(cap);
+        memcpy(code + a.n, cap, sizeof(cap));
+        a.n += sizeof(cap);
     }
-    return n;
+    return a.n;
 }
 
-// All eight or none: a cull scaled without its fade band (or the reverse)
-// would pop objects in at a distance again.
-static void installDrawDistanceSites(uint8_t* cave, size_t caveSize, int k) {
+// The fog's start and end for the stubs and the `fog:` lines, found through
+// the two loads that put them in the fog constants (3E3CD3 movss xmm3,
+// [rip+d]; 3E3CDB movss xmm4, [rip+d]: main+B699C0 and +B699C4 in this build);
+// 20C869 compares the view depth with the second. The fog-off flags through
+// Model_FogCull's 20BC15 (mov eax, [rip+d]; shr eax, 3: main+B6ACC4). Read only.
+static const volatile float* g_fogStart = nullptr;
+static const volatile float* g_fogEnd = nullptr;
+// its colour, for the scene control's `fog` (3E3CCC, 3E3D03, 3E3D1A: movzx
+// eax, byte [rip+d] of B699B4, +B5, +B6, each divided by 255 into the constants)
+static const volatile uint8_t* g_fogColour[3] = {nullptr, nullptr, nullptr};
+
+static bool findFog() {
+    static const uint8_t loadStart[] = {0xF3, 0x0F, 0x10, 0x1D};  // movss xmm3, [rip+d]
+    static const uint8_t loadEnd[] = {0xF3, 0x0F, 0x10, 0x25};    // movss xmm4, [rip+d]
+    static const uint8_t loadByte[] = {0x0F, 0xB6, 0x05};         // movzx eax, byte [rip+d]
+    static const uint8_t loadOff[] = {0x8B, 0x05};                // mov eax, [rip+d]
+    static const uint8_t shrOff[] = {0xC1, 0xE8, 0x03};           // shr eax, 3
+    const uint8_t* a = g_eng.main + 0x3E3CD3;
+    const uint8_t* b = g_eng.main + 0x3E3CDB;
+    const uint8_t* c = g_eng.main + 0x20BC15;
+    if (memcmp(a, loadStart, 4) != 0 || memcmp(b, loadEnd, 4) != 0 ||
+        memcmp(c, loadOff, 2) != 0 || memcmp(c + 6, shrOff, 3) != 0) {
+        logf("draw distance: the fog's loads are not at 3E3CD3/3E3CDB/20BC15");
+        return false;
+    }
+    int32_t da, db, dc;
+    memcpy(&da, a + 4, 4);
+    memcpy(&db, b + 4, 4);
+    memcpy(&dc, c + 2, 4);
+    g_drawFogStartAt = a + 8 + da;
+    g_drawFogEndAt = b + 8 + db;
+    g_drawFogOffAt = c + 6 + dc;
+    g_fogStart = (const volatile float*)g_drawFogStartAt;
+    g_fogEnd = (const volatile float*)g_drawFogEndAt;
+    static const uint32_t colourLoads[3] = {0x3E3CCC, 0x3E3D03, 0x3E3D1A};
+    for (int i = 0; i < 3; i++) {
+        const uint8_t* col = g_eng.main + colourLoads[i];
+        if (memcmp(col, loadByte, 3) != 0) {
+            g_fogColour[0] = g_fogColour[1] = g_fogColour[2] = nullptr;
+            break;
+        }
+        int32_t dcol;
+        memcpy(&dcol, col + 3, 4);
+        g_fogColour[i] = col + 7 + dcol;
+    }
+    return true;
+}
+
+// All or none: a cull scaled without its fade band (or the reverse) would
+// pop objects in at a distance again. mode: 0 = auto, 1..6 = k.
+static void installDrawDistanceSites(uint8_t* cave, size_t caveSize, int mode, int maxDepth) {
     const int sites = (int)(sizeof(kDrawDistanceSites) / sizeof(kDrawDistanceSites[0]));
     g_drawDistanceDone = 0;
     g_drawFactor = (int32_t*)cave;
-    *g_drawFactor = k;
+    g_drawAuto = (int32_t*)(cave + 4);
+    g_drawMaxSlot = (int32_t*)(cave + 8);
+    *g_drawFactor = mode >= 1 ? mode : 1;
+    *g_drawAuto = mode == 0 ? 1 : 0;
+    *g_drawMaxSlot = maxDepth;
+    if (!findFog()) {
+        logf("draw distance: nothing patched");
+        return;
+    }
     for (int i = 0; i < sites; i++) {
         size_t len = kDrawDistanceSites[i][1] - kDrawDistanceSites[i][0];
         if (memcmp(g_eng.main + kDrawDistanceSites[i][0], kDrawDistanceOrig[i], len) != 0) {
@@ -5729,7 +6068,7 @@ static void installDrawDistanceSites(uint8_t* cave, size_t caveSize, int k) {
     uint8_t* stubs[sizeof(kDrawDistanceSites) / sizeof(kDrawDistanceSites[0])];
     for (int i = 0; i < sites; i++) {
         size_t len = kDrawDistanceSites[i][1] - kDrawDistanceSites[i][0];
-        if ((size_t)(cave + caveSize - cur) < 96) {
+        if ((size_t)(cave + caveSize - cur) < 512) {
             logf("draw distance: code cave full, nothing patched");
             return;
         }
@@ -5767,50 +6106,19 @@ static void installDrawDistanceSites(uint8_t* cave, size_t caveSize, int k) {
         }
         g_drawDistanceDone++;
     }
-    logf("draw distance: x%d, %d of %d sites (placed objects are drawn, fade out and keep"
-         " updating out to %d times their distance)", k, g_drawDistanceDone, sites, k);
-}
-
-// The fog's start and end for the `fog:` lines, found through the two loads
-// that put them in the fog constants (3E3CD3 movss xmm3, [rip+d]; 3E3CDB
-// movss xmm4, [rip+d]: main+B699C0 and +B699C4 in this build); 20C869
-// compares the view depth with the second. Read only.
-static const volatile float* g_fogStart = nullptr;
-static const volatile float* g_fogEnd = nullptr;
-// its colour, for the scene control's `fog` (3E3CCC, 3E3D03, 3E3D1A: movzx
-// eax, byte [rip+d] of B699B4, +B5, +B6, each divided by 255 into the constants)
-static const volatile uint8_t* g_fogColour[3] = {nullptr, nullptr, nullptr};
-
-static void findFog() {
-    static const uint8_t loadStart[] = {0xF3, 0x0F, 0x10, 0x1D};  // movss xmm3, [rip+d]
-    static const uint8_t loadEnd[] = {0xF3, 0x0F, 0x10, 0x25};    // movss xmm4, [rip+d]
-    static const uint8_t loadByte[] = {0x0F, 0xB6, 0x05};         // movzx eax, byte [rip+d]
-    const uint8_t* a = g_eng.main + 0x3E3CD3;
-    const uint8_t* b = g_eng.main + 0x3E3CDB;
-    if (memcmp(a, loadStart, 4) != 0 || memcmp(b, loadEnd, 4) != 0) {
-        logf("draw distance: the fog's loads are not at 3E3CD3/3E3CDB, no fog: lines");
-        return;
-    }
-    int32_t da, db;
-    memcpy(&da, a + 4, 4);
-    memcpy(&db, b + 4, 4);
-    g_fogStart = (const volatile float*)(a + 8 + da);
-    g_fogEnd = (const volatile float*)(b + 8 + db);
-    static const uint32_t colourLoads[3] = {0x3E3CCC, 0x3E3D03, 0x3E3D1A};
-    for (int i = 0; i < 3; i++) {
-        const uint8_t* c = g_eng.main + colourLoads[i];
-        if (memcmp(c, loadByte, 3) != 0) {
-            g_fogColour[0] = g_fogColour[1] = g_fogColour[2] = nullptr;
-            break;
-        }
-        int32_t dc;
-        memcpy(&dc, c + 3, 4);
-        g_fogColour[i] = c + 7 + dc;
+    if (mode == 0) {
+        logf("draw distance: auto, %d of %d sites (fogged objects are drawn out to the fog's end,"
+             " at most %d; the others as shipped)", g_drawDistanceDone, sites, maxDepth);
+    } else {
+        logf("draw distance: x%d, %d of %d sites (placed objects are drawn, fade out and keep"
+             " updating out to %d times their distance)", mode, g_drawDistanceDone, sites, mode);
     }
 }
+
+static void installPopIn();  // pop_in_runtime.h: the spawners that follow the draw distance
 
 static void installDrawDistance() {
-    if (g_cfg.drawDistance <= 1 && !g_cfg.drawKeyVk && !g_cfg.sceneControl) {
+    if (g_cfg.drawDistance == 1 && !g_cfg.drawKeyVk && !g_cfg.sceneControl) {
         logf("draw distance: stock (DrawDistance=1)");
         return;
     }
@@ -5819,12 +6127,12 @@ static void installDrawDistance() {
         logf("draw distance: no code cave near main.dll, not patched");
         return;
     }
-    installDrawDistanceSites(cave, 4096, g_cfg.drawDistance);
+    installDrawDistanceSites(cave, 4096, g_cfg.drawDistance, g_cfg.drawMax);
     if (g_drawDistanceDone) {
-        findFog();
+        installPopIn();
         if (g_cfg.drawKeyVk) {
-            logf("draw distance: %s cycles it 1 -> 2 -> ... -> 6 -> 1 in game (1 computes what"
-                 " the game does)", g_cfg.drawKeyName);
+            logf("draw distance: %s cycles it 1 -> 2 -> ... -> 6 -> auto -> 1 in game (1 computes"
+                 " what the game does)", g_cfg.drawKeyName);
         }
     }
 }
@@ -5833,10 +6141,36 @@ static int drawDistanceSiteCount() {
     return (int)(sizeof(kDrawDistanceSites) / sizeof(kDrawDistanceSites[0]));
 }
 
-// The factor in force: 1 when the stubs are not in.
+// The factor in force: 1 when the stubs are not in (and under auto).
 static int drawFactorNow() {
     return (g_drawFactor && g_drawDistanceDone == drawDistanceSiteCount()) ? (int)*g_drawFactor : 1;
 }
+
+// The mode in force: 0 = auto, else the factor.
+static int drawModeNow() {
+    if (!g_drawFactor || g_drawDistanceDone != drawDistanceSiteCount()) {
+        return 1;
+    }
+    return *g_drawAuto ? 0 : (int)*g_drawFactor;
+}
+
+// Sets the mode for the stubs (and the spawners, which read it each watcher tick).
+static void setDrawMode(int mode) {
+    InterlockedExchange((volatile LONG*)g_drawFactor, mode >= 1 ? mode : 1);
+    InterlockedExchange((volatile LONG*)g_drawAuto, mode == 0 ? 1 : 0);
+    g_cfg.drawDistance = mode;
+}
+
+static const char* drawModeName(int mode, char* buf, size_t n) {
+    if (mode == 0) {
+        snprintf(buf, n, "auto");
+    } else {
+        snprintf(buf, n, "x%d", mode);
+    }
+    return buf;
+}
+
+#include "pop_in_runtime.h"
 
 // From the watcher: the fog of the area the camera is in, when it changes by
 // 5% (10 units at least) and 10 s have passed since the last line, or at once
@@ -5858,9 +6192,17 @@ static void fogLog(LONGLONG now, bool force) {
         return;
     }
     const int k = drawFactorNow();
-    logf("fog: %.0f to %.0f here; at draw distance x%d a limit of 1000 reaches %d, 5000 "
-         "reaches %d%s", (double)start, (double)end, k, 1000 * k, 5000 * k > 32767 ? 32767 : 5000 * k,
-         1000.0f * (float)k > end ? " (past the fog's end)" : "");
+    if (drawModeNow() == 0) {
+        const int reach = end > start ? (int)fminf(end + 150.0f, (float)*g_drawMaxSlot) : 0;
+        logf("fog: %.0f to %.0f here; at draw distance auto a fogged object's limit reaches at"
+             " least %d (fog end + its fade width, at most DrawDistanceMax %d)", (double)start,
+             (double)end, reach, (int)*g_drawMaxSlot);
+    } else {
+        logf("fog: %.0f to %.0f here; at draw distance x%d a limit of 1000 reaches %d, 5000 "
+             "reaches %d%s", (double)start, (double)end, k, 1000 * k,
+             5000 * k > 32767 ? 32767 : 5000 * k,
+             1000.0f * (float)k > end ? " (past the fog's end)" : "");
+    }
     lastStart = start;
     lastEnd = end;
     lastAt = now;
@@ -6580,6 +6922,7 @@ static void updateModeConstantsVariable(bool on, float ts) {
     }
     g_modeTableTs = ts;
     updateTurnPairs();
+    updateCameraFollow(on, ts);
 }
 
 // Called from the watcher. At 60 fps every value here is exactly what the game
@@ -6621,6 +6964,8 @@ static void updateModeConstants() {
     // the turn callers' private copies of some of these entries follow them
     // while the turn hook is not converting
     updateTurnPairs();
+    // and the player camera's mirror of the entries its blends read
+    updateCameraFollow(on, ts);
 }
 
 
@@ -7160,7 +7505,7 @@ struct FrameClockState {
     uint32_t sPrev;            // S as the previous tick left it
     bool uStock;               // the previous tick was the stock game's own (F9)
     bool started;
-    // VariableDt: S and U are the frame clock's virtualFcCtx and virtualFc60
+    // VariableDt: S and U are the frame clock's virtualFcCtx and virtualFcMode60
     // plus an offset, taken when they start following it so they do not jump
     bool vS, vU;               // S / U follow the frame clock now
     uint32_t sOff, uOff;
@@ -7302,8 +7647,10 @@ static uint32_t frameClockUHzVariable(bool paced) {
 
 // One tick under VariableDt. active: the counters follow the frame clock (as
 // n > 0 at a fixed rate); paceU: U does too (FixFrameClocks). S is
-// virtualFcCtx and U virtualFc60, each plus an offset taken when it starts
-// following, so neither jumps then; a stock tick's first is the tick its
+// virtualFcCtx and U virtualFcMode60 (the 60 Hz ticks the pinned mode byte
+// counts, two on a frame below 60 fps in a 30 Hz context, so U keeps time
+// there), each plus an offset taken when it starts following, so neither
+// jumps then; a stock tick's first is the tick its
 // pulse lands (pulseCtx), not a tick of the counter. With the fix off every
 // counter is the frame counter, as at a fixed rate.
 static void frameClockStepVariable(uint32_t now, bool active, bool paceU, uint32_t uHz,
@@ -7323,14 +7670,14 @@ static void frameClockStepVariable(uint32_t now, bool active, bool paceU, uint32
         s.vS = false;
     }
     const bool forward = !s.started || (int32_t)(now - s.lastFc) >= 0;
-    const uint32_t uWas = s.vU ? c.virtualFc60 + s.uOff : now;
+    const uint32_t uWas = s.vU ? c.virtualFcMode60 + s.uOff : now;
     uint32_t uv = now;
     if (paceU) {
         if (!s.vU) {
-            s.uOff = uWas - c.virtualFc60;  // U goes on from where it was
+            s.uOff = uWas - c.virtualFcMode60;  // U goes on from where it was
             s.vU = true;
         }
-        uv = c.virtualFc60 + s.uOff;
+        uv = c.virtualFcMode60 + s.uOff;
     } else {
         s.vU = false;
     }
@@ -7398,14 +7745,21 @@ extern "C" void frameClockOnTick() {
         const double seedDt = hz > 0 ? 1.0 / static_cast<double>(hz) : 1.0 / 60.0;
         frameTimeClockStep(g_frameClock, now, freq, fc, clockActive, stockModeByte(), seedDt);
     }
-    // flower_tick has just written the stock configuration. Sample its
-    // context above, then publish the 60 Hz configuration for tick consumers.
+    // flower_tick wrote B6AC38..B6AC44 at the top of the frame from the real
+    // mode byte. Publish the 60 Hz configuration for the tick's consumers.
+    // The mode byte itself only while the shadow holds the stock context (or
+    // without a shadow, when the writers' immediates pin it): between F9
+    // setting g_fps60 and applyShadowMode(true), a 1 here would be copied into
+    // the shadow as the stock context, and every 30 Hz context would run on
+    // the 60 Hz pulse until the game next wrote its mode.
     if (g_cfg.variableDt && clockActive && g_eng.fpsByte && g_eng.modeByte &&
         g_eng.fpsByte + 1 == g_eng.modeByte) {
         *(volatile uint32_t*)(g_eng.modeByte - 9) = 2u;
         *(volatile uint32_t*)(g_eng.modeByte - 5) = 1u;
         *(volatile uint8_t*)g_eng.fpsByte = 60u;
-        *(volatile uint8_t*)g_eng.modeByte = 1u;
+        if (g_shadowOn || !g_shadowOk) {
+            *(volatile uint8_t*)g_eng.modeByte = 1u;
+        }
     }
     if (g_timerMask) {
         const uint8_t mask = actionTimerLogicalMask();
@@ -7432,6 +7786,7 @@ extern "C" void frameClockOnTick() {
     constPoolsOnTick();
     updateMenuTransitions(fc, dupFrame);
     updateWorldAnims(dupFrame);
+    rescaleLiveVelocities(dupFrame);  // pl00 +E48 and the other stored per-frame velocities
     updateVariableConsumers(fc, dupFrame);
     updateExactTriggers(dupFrame);
     updateTaskWaits(fc, dupFrame);
@@ -7570,15 +7925,39 @@ static size_t buildFrameClockGateStub(uint8_t* at, const FrameClockGate& g, uint
     return ok && n <= kFcGateStubSize ? n : 0;
 }
 
+static bool frameClockNeeded() {
+    return g_cfg.variableDt || g_cfg.fixFrameClocks || g_cfg.fixFrameGates ||
+           g_cfg.fixFramePhases || g_cfg.fixActionTimers ||
+           g_cfg.fixIntegerSkips || g_cfg.fixDayClock || g_cfg.fixMenuTransitions;
+}
+
+// At the start of a detour the new jump is safe to execute. Past its end
+// nothing changes. Inside it a thread could resume in the middle of the jump
+// or miss the test following a detoured read.
+static uint32_t frameClockBusySite(uint8_t* main, DWORD64 rip, int gates) {
+    auto inside = [&](uint32_t rva, size_t n) {
+        DWORD64 start = (DWORD64)(main + rva);
+        return rip > start && rip < start + n;
+    };
+    if (inside(kFrameClockTickRva, sizeof(kFrameClockTickOrig))) {
+        return kFrameClockTickRva;
+    }
+    for (int i = 0; i < gates; i++) {
+        const auto& g = kFrameClockGates[i];
+        if (g.kind != kFcGateTest && inside(g.rva, g.len)) {
+            return g.rva;
+        }
+    }
+    return 0;
+}
+
 // Check every site, build the stubs, then -- with the game's other threads
 // suspended, so no displacement is ever fetched half-written -- put the hook in
 // and retarget every read and gate, all of them or none. Nothing is touched
 // again after: each slot is the frame counter itself while its fix is off.
-static void installFrameClocks() {
-    const bool needed = g_cfg.variableDt || g_cfg.fixFrameClocks || g_cfg.fixFrameGates ||
-                        g_cfg.fixFramePhases || g_cfg.fixActionTimers ||
-                        g_cfg.fixIntegerSkips || g_cfg.fixDayClock || g_cfg.fixMenuTransitions;
-    if (!needed || !g_eng.main || !g_eng.frameCounter) {
+// Only OkamiInstallFailSelfTest injects faults into a completed suspension.
+static void installFrameClocks(void (*inject)(int, SuspendFailure*) = nullptr) {
+    if (!frameClockNeeded() || !g_eng.main || !g_eng.frameCounter) {
         return;
     }
     uint8_t* main = g_eng.main;
@@ -7587,21 +7966,28 @@ static void installFrameClocks() {
              kFrameClockCounterRva);
         return;
     }
-    int bad = memcmp(main + kFrameClockTickRva, kFrameClockTickOrig,
-                     sizeof(kFrameClockTickOrig)) != 0;
     const int reads = g_cfg.fixFrameClocks ? kFcReads : 0;
     const int gates = g_cfg.fixFrameClocks ? kFcGates : 0;
-    for (int i = 0; i < reads; i++) {
-        bad += memcmp(main + kFrameClockReads[i].rva, kFrameClockReads[i].orig,
-                      kFrameClockReads[i].len) != 0;
-    }
-    for (int i = 0; i < gates; i++) {
-        bad += memcmp(main + kFrameClockGates[i].rva, kFrameClockGates[i].orig,
-                      kFrameClockGates[i].len) != 0;
-    }
-    if (bad) {
-        logf("frame clocks: %d of %d sites do not match this build, not patched", bad,
-             1 + reads + gates);
+    auto mismatch = [&](int fgates) -> uint32_t {
+        if (memcmp(main + kFrameClockTickRva, kFrameClockTickOrig, sizeof(kFrameClockTickOrig))) {
+            return kFrameClockTickRva;
+        }
+        for (int i = 0; i < reads; i++) {
+            const auto& r = kFrameClockReads[i];
+            if (memcmp(main + r.rva, r.orig, r.len)) return r.rva;
+        }
+        for (int i = 0; i < gates; i++) {
+            const auto& g = kFrameClockGates[i];
+            if (memcmp(main + g.rva, g.orig, g.len)) return g.rva;
+        }
+        for (int i = 0; i < fgates; i++) {
+            const auto& g = kFrameGates[i];
+            if (memcmp(main + g.rva, g.orig, sizeof(g.orig))) return g.rva;
+        }
+        return 0;
+    };
+    if (uint32_t bad = mismatch(0)) {
+        logf("frame clocks: main+%X does not match this build, not patched", bad);
         return;
     }
     // frame_gates.h's tests go with the hook too (it keeps their G30), but a
@@ -7725,21 +8111,45 @@ static void installFrameClocks() {
         writes[nw++] = {main + g.rva + kFrameGateDispOff, &fgDisp[i],
                         g.orig + kFrameGateDispOff, 4};
     }
-    bool safe = suspendOthers();
-    for (int i = 0; i < g_susCount; i++) {
-        safe &= g_susRip[i] <= (DWORD64)site ||
-                g_susRip[i] >= (DWORD64)(site + sizeof(kFrameClockTickOrig));
-        // nor between a detoured gate's read and its test
-        for (int k = 0; k < gates; k++) {
-            const FrameClockGate& g = kFrameClockGates[k];
-            uint8_t* at = main + g.rva;
-            safe &= g.kind == kFcGateTest || g_susRip[i] <= (DWORD64)at ||
-                    g_susRip[i] >= (DWORD64)(at + g.len);
+    // Startup threads can disappear between the snapshot and the context
+    // read. Retry only the pause, always with fresh handles and contexts.
+    constexpr int attempts = 8;
+    for (int attempt = 1;; attempt++) {
+        SuspendFailure failure = {};
+        bool complete = suspendOthers(&failure);
+        if (complete && inject) {
+            inject(attempt, &failure);
+            complete = !failure.stage;
         }
-    }
-    if (!safe) {
+        uint32_t busy = 0;
+        int t = 0;
+        for (; complete && t < g_susCount; t++) {
+            busy = frameClockBusySite(main, g_susRip[t], gates);
+            if (busy) break;
+        }
+        if (complete && !busy) {
+            break;  // still suspended through writeGroup
+        }
+        DWORD tid = busy ? g_susTid[t] : failure.tid;
+        unsigned offset = busy ? (unsigned)(g_susRip[t] - (DWORD64)(main + busy)) : 0;
         resumeOthers();
-        logf("frame clocks: could not suspend outside the tick window, not patched");
+        const char* result = attempt == attempts ? "not patched" : "retrying";
+        if (!complete) {
+            logf("frame clocks: attempt %d/%d, %s failed (tid %lu, error %lu), %s",
+                 attempt, attempts, failure.stage, tid, failure.error, result);
+        } else {
+            logf("frame clocks: attempt %d/%d, tid %lu inside %s main+%X at +%X, %s",
+                 attempt, attempts, tid, busy == kFrameClockTickRva ? "tick" : "gate",
+                 busy, offset, result);
+        }
+        if (attempt == attempts) return;
+        Sleep(1);
+    }
+    // A different patch may have landed since preflight. Check the entire
+    // instructions again, even where we only change a displacement.
+    if (uint32_t bad = mismatch(fgates)) {
+        resumeOthers();
+        logf("frame clocks: main+%X changed during installation, not patched", bad);
         return;
     }
     // the counters at the counter's value now, with the game stopped: exactly
@@ -7966,6 +8376,7 @@ extern "C" __declspec(dllexport) int OkamiFixedFrameClockSelfTest(const char* ma
 #include "day_clock_runtime.h"
 #include "brush_watch_runtime.h"
 #include "variable_consumers.h"
+#include "camera_follow.h"
 #include "exact_triggers.h"
 
 // Per-tick phase steps at 60 fps
@@ -8070,8 +8481,8 @@ static void fixFingerprint(char* out, size_t n) {
 static void logFixState(const char* why) {
     // the frame-counter clocks follow the timer key, like the frame gates
     const char* clocks = !g_cfg.fixFrameClocks ? "off(ini)"
-                         : !g_fcHooked         ? "NOT INSTALLED"
-                                               : abState(true, g_timerFixMuted);
+                         : !g_fcHooked || g_fcStranded ? "NOT INSTALLED"
+                                                       : abState(true, g_timerFixMuted);
     logf("fix state (%s): fps=%s | movement=%s jump=%s timers=%s phase=%s clocks=%s integers=%s"
          " day=%s menus=%s world=%s | mask=%u speed=x%.3f jump=x%.3f",
          why,
@@ -8276,9 +8687,13 @@ static const NearRequest kNearRequests[] = {
     {"menus", kMenuPoolSize},
     {"world anims", kWorldPoolSize},
     {"variable consumers", kVariableConsumersPoolSize},
+    {"camera follow", kCameraFollowPoolSize},
     {"exact triggers", kExactTriggersPoolSize},
     {"task waits", kTaskWaitPoolSize},
     {"draw distance", 4096},
+    {"player shadow and brush", 4096},
+    {"music path", 64},
+    {"sound calls", 4096},
     {"harness", 4096},
 };
 static const int kNearRequestCount = (int)(sizeof(kNearRequests) / sizeof(kNearRequests[0]));
@@ -8888,15 +9303,19 @@ extern "C" __declspec(dllexport) int OkamiFrameClockSelfTest(const char* outDir,
     FrameTimeClock c;
     const auto tick = [&](const char* name, int64_t now, int64_t hz, uint32_t fc, bool active,
                           uint8_t mode, int seedHz) {
-        frameTimeClockStep(c, now, hz, fc, active, mode, 1.0 / seedHz, breakMode == 1);
+        frameTimeClockStep(c, now, hz, fc, active, mode, 1.0 / seedHz, breakMode);
         fprintf(f, "tick %s %lld %lld %u %d %u %d %.17g %.9g %.9g %.9g %.9g"
-                   " %u %u %u %u %u %u %u %u %.17g %.17g %lld %u %d %d %u\n",
+                   " %u %u %u %u %u %u %u %u %.17g %.17g %lld %u %d %d %u %u %u %u %u"
+                   " %u %u %u %.9g %u\n",
                 name, (long long)now, (long long)hz, fc, active, (unsigned)mode, seedHz,
                 c.dtSec, c.s30, c.s60, c.sCtx, c.invSCtx, (unsigned)c.pulse30,
                 (unsigned)c.pulse60, (unsigned)c.pulseCtx, (unsigned)c.pulseHalfCtx,
                 c.virtualFc30, c.virtualFc60, c.virtualFcCtx, (unsigned)c.stockMode,
                 c.accum30, c.accum60, (long long)c.lastQpc, c.lastFrameCount, c.initialized,
-                c.wasActive, (unsigned)c.halfToggle);
+                c.wasActive, (unsigned)c.halfToggle, (unsigned)c.last30, (unsigned)c.last60,
+                (unsigned)c.lastCtx, (unsigned)c.due60, (unsigned)c.ends60,
+                (unsigned)c.ticks60, (unsigned)c.lastTicks60, (double)c.sMode60,
+                c.virtualFcMode60);
     };
     const struct {
         const char* name;
@@ -8908,6 +9327,8 @@ extern "C" __declspec(dllexport) int OkamiFrameClockSelfTest(const char* outDir,
         {"const_60_m2", 60, true, 2}, {"const_60_m1", 60, true, 1},
         {"const_120_m2", 120, true, 2}, {"const_120_m1", 120, true, 1},
         {"const_144", 144, true, 2}, {"const_165", 165, true, 2}, {"const_240", 240, true, 2},
+        // below 60 fps in a 30 Hz context: up to two 60 Hz ticks a frame
+        {"const_45_m2", 45, true, 2}, {"const_40_m2", 40, true, 2},
     };
     for (const auto& s : constants) {
         frameTimeClockReset(c);
@@ -8923,6 +9344,33 @@ extern "C" __declspec(dllexport) int OkamiFrameClockSelfTest(const char* outDir,
     for (uint32_t i = 0; i < 128; ++i) {
         now += jitterMs[i % std::size(jitterMs)] * (freq / 1000);
         tick("vrr_jitter", now, freq, i + 1, true, 1, 144);
+    }
+
+    // 144 Hz play with a 25 ms frame every 20: the 60 Hz tick it overran is
+    // carried, and the 30 and 60 Hz pulses stay together
+    frameTimeClockReset(c);
+    now = 1;
+    tick("stutter", now, freq, 0, true, 2, 144);
+    for (uint32_t i = 0; i < 96; ++i) {
+        now += (i % 20 == 7) ? freq / 40 : freq / 144;
+        tick("stutter", now, freq, i + 1, true, 2, 144);
+    }
+
+    // 17..33 ms frames in a 30 Hz context, then the same switching context
+    // every 7 frames: the mode stream keeps the 30 Hz stream's time in 2
+    frameTimeClockReset(c);
+    now = 1;
+    tick("vrr_low", now, freq, 0, true, 2, 40);
+    for (uint32_t i = 0; i < 96; ++i) {
+        now += (17 + i * 7 % 17) * (freq / 1000);
+        tick("vrr_low", now, freq, i + 1, true, 2, 40);
+    }
+    frameTimeClockReset(c);
+    now = 1;
+    tick("mixed_ctx_low", now, freq, 0, true, 2, 40);
+    for (uint32_t i = 0; i < 96; ++i) {
+        now += (17 + i * 5 % 17) * (freq / 1000);
+        tick("mixed_ctx_low", now, freq, i + 1, true, (i / 7) % 2 ? 1 : 2, 40);
     }
 
     frameTimeClockReset(c);
@@ -9537,6 +9985,9 @@ static void nativeLabelPoll() {
     }
 }
 
+#include "graphics_runtime.h"
+#include "audio_runtime.h"
+
 // From the watcher: a line whenever the render resolution changes.
 static void renderResolutionLog() {
     static int32_t last[2] = {0, 0};
@@ -9544,6 +9995,7 @@ static void renderResolutionLog() {
     if (!renderResolution(now) || (now[0] == last[0] && now[1] == last[1])) {
         return;
     }
+    graphics::setResolution(now[0], now[1]);
     logf("render resolution: %dx%d%s", now[0], now[1],
          g_nativeRes[0] && now[0] == g_nativeRes[0] && now[1] == g_nativeRes[1]
              ? " (the display's own, NativeResolution)"
@@ -10522,9 +10974,41 @@ static bool installTurnRate(uint8_t*& cur, uint8_t* end, uint8_t* countByte, flo
     for (int i = 0; i < kTurnBypasses; i++) {
         writes[nw++] = {main + kTurnBypass[i].rva + 1, &bypassRel[i], kTurnBypass[i].orig + 1, 4};
     }
-    suspendOthers();
-    int kept = writeGroup(writes, nw);
-    resumeOthers();
+    int kept = 0;
+    for (int attempt = 1; attempt <= 8; attempt++) {
+        SuspendFailure failure{};
+        bool safe = suspendOthers(&failure);
+        for (int t = 0; safe && t < g_susCount; t++) {
+            DWORD64 rip = g_susRip[t];
+            if (rip > (DWORD64)site && rip < (DWORD64)(site + sizeof(kTurnOrig))) {
+                safe = false;
+            }
+            for (int i = 0; safe && i < kTurnBypasses; i++) {
+                DWORD64 at = (DWORD64)(main + kTurnBypass[i].rva);
+                if (rip > at && rip < at + 5) {
+                    safe = false;
+                }
+            }
+        }
+        if (!safe) {
+            resumeOthers();
+            if (attempt < 8) {
+                Sleep(1);
+                continue;
+            }
+            logf("turn rate: %s (tid %lu, error %lu), not patched",
+                 failure.stage ? failure.stage : "busy call", failure.tid, failure.error);
+            return false;
+        }
+        if (memcmp(site, kTurnOrig, sizeof(kTurnOrig)) != 0) {
+            resumeOthers();
+            logf("turn rate: main+%X changed before write, not patched", kTurnRva);
+            return false;
+        }
+        kept = writeGroup(writes, nw);
+        resumeOthers();
+        break;
+    }
     if (kept == 0) {
         logf("turn rate: a write failed; every write made was put back, not patched");
         return false;
@@ -10794,8 +11278,9 @@ extern "C" __declspec(dllexport) int OkamiStickDriftSelfTest(const char* mainPat
 }
 
 // Offline, for tools/verify_draw_distance.py: map main.dll without running it,
-// run the real install with DrawDistance = factor, and write the cave and the
-// eight sites' bytes (8 each, what the site holds after the install).
+// run the real install with DrawDistance = factor (0 = auto, DrawDistanceMax
+// 32767), and write the cave and the sites' bytes (8 each, what the site
+// holds after the install).
 extern "C" __declspec(dllexport) int OkamiDrawDistanceSelfTest(const char* mainPath,
                                                               const char* outDir, int factor) {
     char path[MAX_PATH];
@@ -10818,7 +11303,7 @@ extern "C" __declspec(dllexport) int OkamiDrawDistanceSelfTest(const char* mainP
         fclose(rep);
         return 1;
     }
-    installDrawDistanceSites(cave, caveSize, factor);
+    installDrawDistanceSites(cave, caveSize, factor, 32767);
     const int sites = (int)(sizeof(kDrawDistanceSites) / sizeof(kDrawDistanceSites[0]));
     fprintf(rep, "main %p\ncave %p\nfactor %d\ndone %d\n", (void*)m, (void*)cave, factor,
             g_drawDistanceDone);
@@ -11043,6 +11528,51 @@ extern "C" __declspec(dllexport) int OkamiInstallFailSelfTest(const char* mainPa
     }
     fprintf(ct, "\n");
     *counter = 5000;
+    auto recordClocks = [&](const char* name, int k) {
+        noFail();
+        clockSites(cs);
+        fprintf(cc, "%s,%d,%d,%d,%d,%d,%d,%d\n", name, k, (int)g_fcHooked,
+                (int)g_fcStranded, g_writeCount, g_fcReadsPatched, (int)g_fcGatesOk,
+                g_frameGateOk);
+    };
+    // Keep the real suspend/resume pairs. The verifier supplies a waiting
+    // thread. Change only the recorded stopping points, never a live context.
+    auto pauseCase = [&](const char* name, void (*inject)(int, SuspendFailure*)) {
+        failAt(clockWrites + 1, false);  // count writes without failing any
+        installFrameClocks(inject);
+        recordClocks(name, 0);
+        resetClocks();
+    };
+    pauseCase("recover", [](int attempt, SuspendFailure* failure) {
+        if (attempt == 1) {
+            *failure = {"OpenThread", 42, ERROR_INVALID_PARAMETER};
+        } else if (g_susCount) {
+            auto& rip = g_susRip[g_susCount - 1];
+            if (attempt == 2) {
+                rip = (DWORD64)(g_eng.main + kFrameClockTickRva + 1);
+                return;
+            }
+            int at = 3;
+            for (const auto& g : kFrameClockGates) {
+                if (g.kind != kFcGateTest && at++ == attempt) {
+                    rip = (DWORD64)(g_eng.main + g.rva + 6);  // the test after the read
+                    return;
+                }
+            }
+        }
+    });
+    pauseCase("context", [](int, SuspendFailure* failure) {
+        *failure = {"GetThreadContext", 43, ERROR_ACCESS_DENIED};
+    });
+    pauseCase("busy", [](int, SuspendFailure*) {
+        if (g_susCount) g_susRip[0] = (DWORD64)(g_eng.main + kFrameClockTickRva + 1);
+    });
+    pauseCase("changed", [](int, SuspendFailure*) {
+        // A competing edit to the opcode, outside the four bytes we write.
+        const auto& r = kFrameClockReads[0];
+        uint8_t other = r.orig[0] ^ 1;
+        writeProtected(g_eng.main + r.rva, &other, 1);
+    });
     for (int pass = 0; pass < clockWrites + 3; pass++) {
         bool strand = pass >= clockWrites;
         int k = strand ? clockStrand[pass - clockWrites] : pass;
@@ -11051,12 +11581,7 @@ extern "C" __declspec(dllexport) int OkamiInstallFailSelfTest(const char* mainPa
         g_shadowOn = true;
         failAt(k, strand);
         installFrameClocks();
-        int writes = g_writeCount;
-        noFail();
-        clockSites(cs);
-        fprintf(cc, "%s,%d,%d,%d,%d,%d,%d,%d\n", strand ? "stranded" : "rollback", k,
-                (int)g_fcHooked, (int)g_fcStranded, writes, g_fcReadsPatched, (int)g_fcGatesOk,
-                g_frameGateOk);
+        recordClocks(strand ? "stranded" : "rollback", k);
         if (strand) {
             // the hook left in, at every fps mode and in both stock contexts,
             // with the fix on and muted
@@ -12750,7 +13275,11 @@ static void trackJump(float y, float vy, const uint8_t st[2]) {
                 double want = (double)peakVy * (double)peakVy / (2.0 * (double)kGravityPerTick);
                 // the horizontal speed field is in units per tick, so the
                 // real-world figure needs the tick rate this mode runs at
-                int hz = g_fps60 ? (g_fpsImmsFast ? 120 : 60) : 30;
+                // (under VariableDt the frame clock's measured rate)
+                const double dtNow = g_frameClock.dtSec;
+                int hz = g_fps60 ? (g_cfg.variableDt && dtNow > 0.0 ? (int)(1.0 / dtNow + 0.5)
+                                    : g_fpsImmsFast ? 120 : 60)
+                                 : 30;
                 // the fingerprint, not one flag: this is the line that gets
                 // compared across modes, so it has to say for itself which
                 // state it was measured in
@@ -13178,7 +13707,12 @@ static int fastPawsNext(FastPaws& f, bool* wrapped) {
 static void loadingUpdateHook(void* self) {
     const void* caller = __builtin_return_address(0);
     uint8_t* p = (uint8_t*)self;
-    if (g_fastLoadNow) {
+    // Under VariableDt every frame's steps already follow the frame clock (s30
+    // of that frame, the paws on its pulses), fast frames included, so the
+    // update runs on every frame. Held to one a slot, its steps would be the
+    // fast frames' few-ms shares, and the paws' pulse ticks would be met only
+    // by chance: the screen would all but stand still.
+    if (g_fastLoadNow && !g_cfg.variableDt) {
         if (!slotDue(g_loadingUpdatedAt, qpc(), fastLoadSlot())) {
             return;
         }
@@ -13890,21 +14424,43 @@ static void noteInstallProblems() {
         add(g_cfg.fixActionTimers && g_memTimerPatched < memTimers, "memory timers");
         add(g_cfg.fixActionTimers && g_leaTimerPatched < leaTimers, "lea timers");
         add(g_cfg.fixFramePhases && !g_framePhasePatched, "frame phases");
-        add(g_cfg.fixFrameClocks && !g_fcHooked, "frame clocks");
+        add(frameClockNeeded() && (!g_fcHooked || g_fcStranded), "frame clocks");
         add(g_cfg.fixModeConstants && !g_modeSelectsPatched, "mode constants");
         add(g_cfg.fixModeMultipliers && !g_modeMultPatched, "mode multipliers");
         add(g_cfg.fixPhaseSteps && !g_phasePool.patched, "phase steps");
         add(g_cfg.fixDecay && !g_decayPool.patched, "decay factors");
         add(!g_shadowOk, "shadow mode byte");
+        add(g_cfg.playerContactShadow && !graphics::shadowInstalled, "player contact shadow");
+        add(g_cfg.adaptiveBrushCurves && !graphics::brushInstalled, "adaptive brush curves");
+        add(g_cfg.denserGrass && !graphics::grassInstalled, "denser grass");
+        add(g_cfg.painterlyWater && !water::installed, "painterly water");
+        add(g_cfg.swimRipples && !water::swimInstalled, "swim ripples");
+        add(g_cfg.fixSoundPan && !audio::panInstalled, "sound panning");
+        add(g_cfg.fixSoundPitch && !audio::pitchInstalled, "sound pitch");
+        add(g_cfg.fixBgmFades && !audio::fadesInstalled, "bgm fades");
+        add(g_cfg.sincResampler && !audio::resamplerInstalled, "sinc resampler");
+        add(audio::musicWanted && !audio::musicInstalled, "custom music");
+        add(audio::galleryWanted && !audio::galleryInstalled, "gallery music");
+        add(g_cfg.audioBufferMs > 0 && !audio::bufferSet, "audio buffer");
         add(g_cfg.fixIntegerSkips && missingState(integerSkipState()), "integers");
         add(g_cfg.fixDayClock && missingState(dayClockState()), "day clock");
         add(g_cfg.fixMenuTransitions && missingState(menuTransitionState()), "menus");
         add(g_cfg.fixWorldAnims && missingState(worldAnimState()), "world anims");
         add(g_cfg.fixTaskWaits && missingState(taskWaitState()), "task waits");
         add(missingState(exactTriggerState()), "exact triggers");
-        add((g_cfg.drawDistance > 1 || g_cfg.drawKeyVk || g_cfg.sceneControl) &&
+        add((g_cfg.drawDistance != 1 || g_cfg.drawKeyVk || g_cfg.sceneControl) &&
                 g_drawDistanceDone != drawDistanceSiteCount(),
             "draw distance");
+        add((g_cfg.drawDistance != 1 || g_cfg.drawKeyVk || g_cfg.sceneControl) &&
+                g_drawDistanceDone == drawDistanceSiteCount() && g_popDone != kPopSiteCount,
+            "pop-in");
+        add((g_cfg.drawDistance != 1 || g_cfg.drawKeyVk || g_cfg.sceneControl) && g_cfg.popInRoom &&
+                g_popDone == kPopSiteCount && !g_popRoomDone,
+            "pop-in room");
+        add((g_cfg.drawDistance != 1 || g_cfg.drawKeyVk || g_cfg.sceneControl) &&
+                g_cfg.sceneryAtScreenEdges && g_cfg.popInRoom &&
+                g_popDone == kPopSiteCount && !g_popVt,
+            "scenery at screen edges");
     }
     add(g_cfg.enemyWatch && !g_ewOn, "enemy watch");
     add(g_cfg.brushWatch && !g_bwReady, "brush watch");
@@ -14142,7 +14698,8 @@ static void workLog(LONGLONG now, bool force) {
         const double slot = 1000.0 / (double)(hz0 > 0 ? hz0 : 60);
         char dd[48] = "";
         if (g_drawDistanceDone == drawDistanceSiteCount()) {
-            snprintf(dd, sizeof(dd), "; draw distance x%d", k0);
+            char m[8];
+            snprintf(dd, sizeof(dd), "; draw distance %s", drawModeName(k0, m, sizeof(m)));
         }
         char desc[768];
         workDescribe(w, slot, desc, sizeof(desc));
@@ -14153,11 +14710,12 @@ static void workLog(LONGLONG now, bool force) {
     // engine's own wait is inside the frame)
     since = pacing ? now : 0;
     hz0 = hz;
-    k0 = drawFactorNow();
+    k0 = drawModeNow();
 }
 
-// From the watcher, on DrawDistanceKey: the next factor, 1 -> 2 -> ... -> 6
-// -> 1. The stubs read it at every use, so it applies from the next frame.
+// From the watcher, on DrawDistanceKey: the next mode, 1 -> 2 -> ... -> 6
+// -> auto -> 1. The stubs read it at every use, so it applies from the next
+// frame; the spawners' radii from the watcher's next tick.
 static void cycleDrawDistance() {
     if (!g_drawFactor || g_drawDistanceDone != drawDistanceSiteCount()) {
         showNotice("Okami HD: the draw distance is not in (see okami_hackfix.log)", 2500, true);
@@ -14165,15 +14723,17 @@ static void cycleDrawDistance() {
     }
     const LONGLONG now = qpc();
     workLog(now, true);  // the old factor's frame work, up to now
-    const int next = drawFactorNow() >= 6 ? 1 : drawFactorNow() + 1;
-    InterlockedExchange((volatile LONG*)g_drawFactor, next);
-    g_cfg.drawDistance = next;
-    workLog(now, true);  // starts the new factor's window
-    logf("draw distance -> x%d (%s)", next, g_cfg.drawKeyName);
+    const int cur = drawModeNow();
+    const int next = cur == 0 ? 1 : cur >= 6 ? 0 : cur + 1;
+    setDrawMode(next);
+    workLog(now, true);  // starts the new mode's window
+    char m[8];
+    logf("draw distance -> %s (%s)", drawModeName(next, m, sizeof(m)), g_cfg.drawKeyName);
     fogLog(now, true);
+    popInRequestLog();
     char note[96];
-    snprintf(note, sizeof(note), "Okami HD: draw distance x%d%s", next,
-             next == 1 ? " (as shipped)" : "");
+    snprintf(note, sizeof(note), "Okami HD: draw distance %s%s", m,
+             next == 1 ? " (as shipped)" : next == 0 ? " (to the fog's end)" : "");
     showNotice(note, 2500);
     // remembered for the next launch, in okami_hackfix.ini only, as F9 does
     if (!g_cfg.iniLegacy && g_cfg.iniPath[0]) {
@@ -14209,6 +14769,7 @@ static void setFrameRate(int next, bool enableVariableDt = false) {
 }
 
 #include "variable_consumers_runtime.h"
+#include "camera_follow_runtime.h"
 #include "exact_triggers_runtime.h"
 
 // ---------------------------------------------------------------------------
@@ -14857,17 +15418,18 @@ static bool sceneStep(SceneCmd& c, LONGLONG now, char* res, size_t resN) {
     const LONGLONG elapsedMs = (now - g_scene.t0) * 1000 / g_qpcFreq;
     const bool drawIn = g_drawFactor && g_drawDistanceDone == drawDistanceSiteCount();
     if (!strcmp(c.verb, "dd")) {
-        const int k = atoi(c.arg);
+        const int k = !strcmp(c.arg, "auto") ? 0 : atoi(c.arg);
         if (!drawIn) {
             snprintf(res, resN, "error dd: the draw distance is not in");
-        } else if (k < 1 || k > 6) {
-            snprintf(res, resN, "error dd %s: 1 to 6", c.arg);
+        } else if (k < 0 || k > 6 || (k == 0 && strcmp(c.arg, "auto") && strcmp(c.arg, "0"))) {
+            snprintf(res, resN, "error dd %s: 1 to 6, or auto (0)", c.arg);
         } else {
-            InterlockedExchange((volatile LONG*)g_drawFactor, k);
-            g_cfg.drawDistance = k;
-            logf("scene: draw distance x%d", k);
+            setDrawMode(k);
+            char m[8];
+            logf("scene: draw distance %s", drawModeName(k, m, sizeof(m)));
             fogLog(now, true);
-            snprintf(res, resN, "ok dd %d", k);
+            popInRequestLog();
+            snprintf(res, resN, "ok dd %s", m);
         }
         return true;
     }
@@ -14909,10 +15471,11 @@ static bool sceneStep(SceneCmd& c, LONGLONG now, char* res, size_t resN) {
         const double slot = 1000.0 / (double)(hz > 0 ? hz : 60);
         char desc[768];
         workDescribe(w, slot, desc, sizeof(desc));
+        char mode[8];
         snprintf(res, resN, "ok work %d ms: %lu frames (%.1f presents/s) at %d fps: %s; draw "
-                 "distance x%d", ms, (unsigned long)w.n,
+                 "distance %s", ms, (unsigned long)w.n,
                  secs > 0 ? (double)(g_presentCount - g_scene.p0) / secs : 0.0, frameRateNow(),
-                 desc, drawFactorNow());
+                 desc, drawModeName(drawModeNow(), mode, sizeof(mode)));
         return true;
     }
     if (!strcmp(c.verb, "shot")) {
@@ -14976,6 +15539,22 @@ static bool sceneStep(SceneCmd& c, LONGLONG now, char* res, size_t resN) {
         }
         return true;
     }
+    if (!strcmp(c.verb, "graphics")) {
+        graphics::sceneCommand(c.arg, res, resN);
+        return true;
+    }
+    if (!strcmp(c.verb, "scenery")) {
+        graphics::sceneryCommand(c.arg, res, resN);
+        return true;
+    }
+    if (!strcmp(c.verb, "audio")) {
+        audio::command(c.arg, res, resN);
+        return true;
+    }
+    if (!strcmp(c.verb, "water")) {
+        water::command(c.arg, res, resN);
+        return true;
+    }
     if (!strcmp(c.verb, "pos")) {
         float p[3];
         uint8_t st[2];
@@ -14993,7 +15572,7 @@ static bool sceneStep(SceneCmd& c, LONGLONG now, char* res, size_t resN) {
         snprintf(res, resN,
                  "ok state fps %d dd %d presents %ld hooked %d cap %u pace %s workers %s "
                  "devscan %s mmcss %s priority %ld margin %.2f render %dx%d",
-                 frameRateNow(), drawFactorNow(), (long)g_presentCount, (int)g_presentPatched,
+                 frameRateNow(), drawModeNow(), (long)g_presentCount, (int)g_presentPatched,
                  g_engineCapNow, g_paceBefore ? "before" : "after",
                  g_workerYieldsSleep ? "sleep" : "stock",
                  !g_devScanWraps ? "none" : g_devScanMuted ? "stock" : "cached",
@@ -15385,6 +15964,8 @@ static DWORD WINAPI watcherThread(LPVOID) {
     } else {
         // first: ahead of the game's first resolution
         installNativeResolution();
+        // early too: the output buffer must be set before the sound library starts
+        audio::install();
         installTaskGate();
         installSlotGates();
         checkFpsImms();
@@ -15397,6 +15978,7 @@ static DWORD WINAPI watcherThread(LPVOID) {
         installFrameClocks();
         installModeConstants();
         installModeMultipliers();
+        installCameraFollow();  // after the mode constants, whose table it mirrors
         installConstPools();
         // last, so its byte check sees what the others left; applyFpsMode
         // switches it on below
@@ -15410,6 +15992,8 @@ static DWORD WINAPI watcherThread(LPVOID) {
         installWorkerYields();
         installSkipIntro();
         installFastLoad();
+        graphics::install();
+        audio::installCalls();
     }
     installHarnessHook();
     installLoadingWatch();
@@ -15812,6 +16396,9 @@ static DWORD WINAPI watcherThread(LPVOID) {
         paceLog(qpc());
         workLog(qpc(), false);
         fogLog(qpc(), false);
+        popInUpdate(qpc());
+        popInLog(qpc(), false);
+        popRoomLog();
         renderResolutionLog();
         nativeLabelPoll();
         sceneTick(qpc());
@@ -16094,6 +16681,7 @@ static void init() {
         logf("TRACER BUILD: Passthrough and Overlay forced on");
     }
 #endif
+    kernelPoolAtStart();  // before flower_kernel's DllMain makes its default heap
     AddVectoredExceptionHandler(0, exceptionLogger);  // last in line, log only
 
     char realPath[MAX_PATH];

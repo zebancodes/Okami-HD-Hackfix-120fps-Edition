@@ -67,7 +67,7 @@ import xrefs  # noqa: E402
 ROOT = os.path.normpath(os.path.join(HERE, ".."))
 DOCS = os.path.join(ROOT, "docs", "animation")
 BASE = 0x180000000
-PACED_KINDS = ("count", "count2", "countlast", "gatefn", "gate0", "callgate", "notyet", "notyetneg",
+PACED_KINDS = ("count", "countn", "count2", "countlast", "gatefn", "gate0", "callgate", "notyet", "notyetneg",
                "notyetb", "notyetend", "hold", "callend", "notyett")
 LAST_KINDS = ("countlast", "zlast", "ulast")  # kept on the tick with (fc + 1) & mask == 0
 SPIN_DEPTH, PACED_DEPTH, GATE_DEPTH, YIELD_DEPTH = 6, 4, 3, 4
@@ -376,7 +376,7 @@ def main():
                 break
         lens.append((site, label, stored or fields(insns[k][2])))
     for g, kind, site, ins in paced:
-        if kind not in ("count", "count2", "countlast"):
+        if kind not in ("count", "countn", "count2", "countlast"):
             continue
         f = fn_of(site)
         for c in callees.get(f, ()):

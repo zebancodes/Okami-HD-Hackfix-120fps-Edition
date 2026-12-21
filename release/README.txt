@@ -6,6 +6,13 @@ Runs the Steam version of Okami HD at 60 or 120 fps instead of its fixed
 the same pace as at 30 fps, and timers, effects, menus and animations last
 as long as they do at 30.
 
+It also fixes the stereo position of sound effects: the PC version panned
+sounds beside you only a quarter of the way to that side, and sounds behind
+you more, flipping sides as they passed. They now follow the game's own
+curve, fully left or right beside you and centred in front and behind.
+Effects and voices also start at their right pitch instead of changing to
+it a moment later, and layered music fades take as long as they do at 30.
+
 Made for the Steam release of Okami HD (build 6990973). The patch checks
 the game's code before it changes anything. On a version it does not
 recognise, it leaves the game as shipped and says so on screen.
@@ -59,16 +66,27 @@ The file in this zip lists the settings, with their defaults:
   SyncInterval   0 = the patch paces frames (best with VRR); 1 = wait for
                  the display's refresh, for a fixed-rate display in a window
   DrawDistance   1 = as shipped; 2 to 6 = draw scenery and objects that many
-                 times farther (costs frame time; the area's fog still hides
+                 times farther, and bring them, items and villagers out that
+                 much farther (costs frame time; the area's fog still hides
                  what is past its end). 2 is recommended: it brings in the
-                 grass, scenery and objects that otherwise pop in near you
-  DrawDistanceKey  a key that cycles DrawDistance 1 to 6 in game, with a
-                 notice, and saves it (None by default)
+                 grass, scenery and objects that otherwise pop in near you.
+                 0 = auto: out to where the area's fog hides them
+  DrawDistanceMax  how far auto reaches at most (32767 by default)
+  DrawDistanceKey  a key that cycles DrawDistance 1 to 6 and auto in game,
+                 with a notice, and saves it (None by default)
+  PopInRoom      1 = while DrawDistance is not 1, areas load with room for
+                 the scenery it brings out, in 128 MB of engine memory
+                 instead of 64 (default; read at the start); 0 = as shipped
   SkipIntro      1 = skip the logos at the start (default); 0 = show them
   FastLoading    1 = loading screens last only as long as the loading
                  takes (default); 0 = at the frame rate
   NativeResolution  1 = above 4K, the highest resolution is your display's
                  own (default); 0 = 3840 x 2160 at most, as shipped
+  AudioBufferMs  how much sound is queued ahead, in milliseconds: 0 = as
+                 shipped (67); 33 plays sounds about 33 ms sooner. Raise
+                 it or set 0 if you hear crackling
+  SincResampler  1 = clearer effects and voices (a better sample rate
+                 conversion than the game's); 0 = as shipped (default)
   ProxyDll       another mod's DINPUT8.dll to load as well (see below)
 
 

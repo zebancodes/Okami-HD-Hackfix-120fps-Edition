@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Verify every generated patch table against the shipped main.dll.
+"""Verify every generated patch table against the shipped main.dll (and the one
+flower_kernel site).
 
 The patch rewrites 1435 sites: 1425 in the eight generated tables plus the ten
 input windows that live in the patch source. Each generator checks what
@@ -283,6 +284,50 @@ def frame_clocks():
 # bypassed calls only their rel32 -- both the last four bytes, as the default
 # span below assumes.
 TURN_H = "turn_callers.h"
+CAMERA_DETOUR = "camera_follow.h detour"
+POP_IN_DETOUR = "pop_in_runtime.h detour"
+GRAPHICS_DETOUR = "graphics_runtime.h"
+AUDIO_CALL_DETOUR = "audio_runtime.h call"
+
+
+def graphics_calls(*arrays):
+    """[(rva, orig bytes, label)] for graphics_runtime.h Call hooks."""
+    text = open(os.path.join(SRC, "graphics_runtime.h"), encoding="utf-8").read()
+    out = []
+    for name in arrays:
+        m = re.search(r"\b%s\[\]\s*=\s*\{(.*?)\};" % name, text, re.S)
+        if not m:
+            raise ValueError("graphics_runtime.h: missing %s" % name)
+        entries = re.findall(r"\{\s*0x([0-9A-Fa-f]+)\s*,\s*0x([0-9A-Fa-f]+)\s*,", m.group(1))
+        if not entries:
+            raise ValueError("graphics_runtime.h: no entries in %s" % name)
+        for s_hex, t_hex in entries:
+            site, target = int(s_hex, 16), int(t_hex, 16)
+            out.append((site, b"\xE8" + struct.pack("<i", target - (site + 5)), GRAPHICS_DETOUR))
+    return out
+
+
+def audio_sites():
+    """[(rva, orig bytes, label)] for audio_runtime.h main.dll sites: every
+    `graphics::Call ...[]` array, and the music path's lea."""
+    text = open(os.path.join(SRC, "audio_runtime.h"), encoding="utf-8").read()
+
+    def const(name):
+        m = re.search(r"\b%s\s*=\s*0x([0-9A-Fa-f]+)\s*;" % name, text)
+        if not m:
+            raise ValueError("audio_runtime.h: missing %s" % name)
+        return int(m.group(1), 16)
+
+    bgm_lea, bgm_fmt = const("kBgmPathLea"), const("kBgmPathFormat")
+    out = [(bgm_lea, b"\x48\x8D\x15" + struct.pack("<i", bgm_fmt - (bgm_lea + 7)), "audio_runtime.h")]
+    for array in re.findall(r"graphics::Call \w+\[\]\s*=\s*\{(.*?)\};", text, re.S):
+        entries = re.findall(r"\{\s*(k\w+)\s*,\s*(k\w+)\s*,", array)
+        if not entries:
+            raise ValueError("audio_runtime.h: no entries in a call array")
+        for name, to in entries:
+            site = const(name)
+            out.append((site, b"\xE8" + struct.pack("<i", const(to) - (site + 5)), AUDIO_CALL_DETOUR))
+    return out
 
 
 def turn_callers():
@@ -584,6 +629,66 @@ def all_sites(img):
             raise ValueError("variable consumer duplicates another family at main+%X" % rva)
         sites[rva] = ("variable_consumers.h", len(raw), raw)
     DETOUR.add("variable_consumers.h")
+    # the camera follow: its table reads change only their displacement (the
+    # last four bytes, the default span), its two detours whole instructions
+    from verify_camera_follow import parse_header as camera_header
+    camera = camera_header()
+    print("  %-22s %4d entries (%d table reads, %d detours)"
+          % ("camera_follow.h", len(camera["reads"]) + len(camera["detours"]),
+             len(camera["reads"]), len(camera["detours"])))
+    for r in camera["reads"]:
+        if r["rva"] in sites or r["disp"] + 4 != r["len"]:
+            raise ValueError("camera follow read at main+%X: duplicate or displacement"
+                             " not last" % r["rva"])
+        sites[r["rva"]] = ("camera_follow.h", r["len"], r["orig"])
+    for d in camera["detours"]:
+        if d["rva"] in sites:
+            raise ValueError("camera follow detour duplicates another family at main+%X"
+                             % d["rva"])
+        sites[d["rva"]] = (CAMERA_DETOUR, d["len"], d["orig"])
+    DETOUR.add(CAMERA_DETOUR)
+    # the pop-in sites: the map pieces' two loads change only their
+    # displacement (the last four bytes); the others are whole detours whose
+    # stubs compute their values afresh (nothing rip-relative is copied)
+    from verify_pop_in import source as pop_in_source
+    pop = pop_in_source()
+    pop_sites = ([(pop["tre"][0], pop["tre"][2], POP_IN_DETOUR)]
+                 + [(a, o, POP_IN_DETOUR) for a, o in pop["its"]]
+                 + [(a, o, "pop_in_runtime.h") for a, o in pop["scr"]]
+                 + [(pop["stand"][0], pop["stand"][2], POP_IN_DETOUR)]
+                 + [(pop["room"][0], pop["room"][2], POP_IN_DETOUR)]
+                 + [(pop["ans"][0], pop["ans"][2], POP_IN_DETOUR)])
+    print("  %-22s %4d entries (%d detours, %d displacements)"
+          % ("pop_in_runtime.h", len(pop_sites),
+             sum(1 for s in pop_sites if s[2] == POP_IN_DETOUR),
+             sum(1 for s in pop_sites if s[2] != POP_IN_DETOUR)))
+    for rva, raw, label in pop_sites:
+        if rva in sites:
+            raise ValueError("pop-in site duplicates another family at main+%X" % rva)
+        sites[rva] = (label, len(raw), raw)
+    DETOUR.add(POP_IN_DETOUR)
+    gfx = graphics_calls("shadowCalls", "grassCalls", "swimCalls", "brushCalls")
+    if len(gfx) != 6:
+        raise ValueError("graphics_runtime.h: expected 6 main.dll call hooks, got %d" % len(gfx))
+    print("  %-22s %4d entries (call hooks)" % ("graphics_runtime.h", len(gfx)))
+    for rva, raw, label in gfx:
+        if rva in sites:
+            raise ValueError("graphics site duplicates another family at main+%X" % rva)
+        sites[rva] = (label, len(raw), raw)
+    DETOUR.add(GRAPHICS_DETOUR)
+    audio = audio_sites()
+    if len(audio) != 7:
+        raise ValueError("audio_runtime.h: expected 6 call hooks and the music path, got %d"
+                         % len(audio))
+    print("  %-22s %4d entries (%d call hooks, %d displacement)"
+          % ("audio_runtime.h", len(audio),
+             sum(1 for a in audio if a[2] == AUDIO_CALL_DETOUR),
+             sum(1 for a in audio if a[2] != AUDIO_CALL_DETOUR)))
+    for rva, raw, label in audio:
+        if rva in sites:
+            raise ValueError("audio site duplicates another family at main+%X" % rva)
+        sites[rva] = (label, len(raw), raw)
+    DETOUR.add(AUDIO_CALL_DETOUR)
     if os.path.exists(os.path.join(SRC, "exact_triggers.h")):
         from verify_exact_triggers import parse_header as exact_header
         exact = exact_header()["sites"]
@@ -732,6 +837,33 @@ def main():
             print("        main+%06X+%d on %s %06X-%06X" % (rva, n, s[2], s[0], s[1]))
         watch_fails += bad
     fails += watch_fails
+
+    # ---- 5. flower_kernel --------------------------------------------------
+    # The one patch outside main.dll: the kernel pool's createHeap size in
+    # fk_KernelInitialize (pop_in_runtime.h; tools/verify_kernel_pool.py
+    # proves the rest). Its stock bytes, as check 1 does for main.dll.
+    text = open(os.path.join(SRC, "pop_in_runtime.h")).read()
+    site = int(re.search(r"kPoolSite = 0x([0-9A-F]+);", text).group(1), 16)
+    orig = bytes(int(x, 16) for x in re.findall(r"0x([0-9A-F]{2})\b", re.search(
+        r"kPoolOrig\[\] = \{(.*?)\};", text, re.S).group(1)))
+    fk = pefile.PE(os.path.join(GAME, "flower_kernel.dll"), fast_load=True)
+    fk_img = fk.get_memory_mapped_image()
+    pool_ok = bytes(fk_img[site:site + len(orig)]) == orig
+    print("5. flower_kernel: the kernel pool site %06X, %d bytes, %s"
+          % (site, len(orig), "stock" if pool_ok else "NO LONGER MATCHES"))
+    fails += not pool_ok
+    water_calls = graphics_calls("waterCalls")
+    if len(water_calls) != 1:
+        raise ValueError("graphics_runtime.h: expected 1 flower_kernel waterCall, got %d" % len(water_calls))
+    water_ok = True
+    for wsite, worig, _ in water_calls:
+        matches = bytes(fk_img[wsite:wsite + len(worig)]) == worig
+        overlap = wsite < site + len(orig) and site < wsite + len(worig)
+        print("   flower_kernel water call %06X, %d bytes, %s%s"
+              % (wsite, len(worig), "stock" if matches else "NO LONGER MATCHES",
+                 " (OVERLAPS kPoolSite!)" if overlap else ""))
+        water_ok = water_ok and matches and not overlap
+    fails += not water_ok
 
     print("\n%s" % ("FAILED: %d problems" % fails if fails else "all checks passed"))
     return 1 if fails else 0

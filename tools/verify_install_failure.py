@@ -36,6 +36,11 @@ write cannot be put back either, it stops, so a prefix of the group stays.
    both stock contexts, fix on and muted -- so every stuck read and gate reads
    what the original does.
 
+4. The clock install's pause: one missing thread, a busy tick and each busy
+   detour in turn must lead to a single complete install. Persistent context
+   errors, a busy tick that never clears and a competing opcode edit must leave
+   every site alone. Check the log, write counts and a real waiting thread.
+
     .venv/Scripts/python tools/verify_install_failure.py [--dll .build/bin/dinput8.dll]
 Exits non-zero on any mismatch.
 """
@@ -44,10 +49,12 @@ import csv
 import ctypes
 import hashlib
 import os
+import re
 import shutil
 import struct
 import sys
 import tempfile
+import threading
 
 try:
     import capstone
@@ -108,7 +115,16 @@ def main():
     fn = lib.OkamiInstallFailSelfTest
     fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
     fn.restype = ctypes.c_int
-    rc = fn(path.encode("mbcs"), work.encode("mbcs"))
+    release = threading.Event()
+    worker = threading.Thread(target=release.wait, daemon=True)
+    worker.start()
+    try:
+        rc = fn(path.encode("mbcs"), work.encode("mbcs"))
+    finally:
+        release.set()
+        worker.join(timeout=5)
+    if worker.is_alive():
+        sys.exit("FAIL clock install left a thread suspended")
     report = open(os.path.join(work, "report.txt")).read()
     print("DLL self-test (rc %d): %s" % (rc, report.strip().splitlines()[-1]))
     if rc != 0:
@@ -330,10 +346,39 @@ def main():
         print("  FAIL frame clocks: %d rows, %d site records, want %d rollbacks"
               % (len(crow), len(csites), ncw))
         return 1
+    # The transient failure and the occupied windows precede a successful
+    # attempt. Then two independent faults must each exhaust the retry budget.
+    log = open(os.path.join(work, "okami_hackfix.log"), errors="replace").read()
+    attempts = re.findall(r"frame clocks: attempt (\d+/\d+, .*)", log)
+    tick = "tid # inside tick main+%X at +1" % fch["tick"]
+    transient = ["OpenThread failed (tid 42, error 87)", tick]
+    transient.extend("tid # inside gate main+%X at +6" % g["rva"]
+                     for g in fch["gates"] if g["kind"] != vfc.GATE_TEST)
+    expected = []
+    for group in (transient, ["GetThreadContext failed (tid 43, error 5)"] * 8, [tick] * 8):
+        for i, msg in enumerate(group, 1):
+            expected.append("%d/8, %s, %s" % (i, msg, "retrying" if i < 8 else "not patched"))
+    if [re.sub(r"tid [1-9]\d* inside", "tid # inside", a) for a in attempts] != expected:
+        cbad.append("wrong pause diagnostics or retry count: %s" % attempts)
+    if "main+%X changed during installation, not patched" % fch["reads"][0]["rva"] not in log:
+        cbad.append("no diagnostic for a change after preflight")
+    pauses = ("recover", "context", "busy", "changed")
+    if tuple(r["case"] for r in crow if r["case"] in pauses) != pauses:
+        cbad.append("missing clock pause cases")
     for row, rec in zip(crow, csites):
         k = int(row["k"])
         why = []
-        if row["case"] == "rollback":
+        if row["case"] in pauses:
+            recovered = row["case"] == "recover"
+            changed = row["case"] == "changed"
+            writes = ncw if recovered else int(changed)  # one competing write
+            if int(row["writes"]) != writes or int(row["hooked"]) != recovered or row["stranded"] != "0":
+                why.append("writes=%s hooked=%s stranded=%s" % (row["writes"], row["hooked"],
+                                                                 row["stranded"]))
+            want = clock_want if recovered else clock_orig.copy()
+            if changed:
+                want[1] = bytes([want[1][0] ^ 1]) + want[1][1:]
+        elif row["case"] == "rollback":
             if row["hooked"] != "0" or row["stranded"] != "0":
                 why.append("hooked=%s stranded=%s" % (row["hooked"], row["stranded"]))
             if int(row["writes"]) != 2 * k + 1:
@@ -362,7 +407,8 @@ def main():
                 print("  stranded after write %d (the hook and %d reads or gates stay): %d ticks"
                       " in %d fps/context/A-B/VariableDt states, every counter the frame counter"
                       % (k, k - 1, len(mine), len(modes)))
-        if row["reads"] != "0" or row["gates"] != "0" or row["fgates"] != "0":
+        counts = (len(fch["reads"]), 1, len(fch["fgates"])) if row["case"] == "recover" else (0, 0, 0)
+        if (int(row["reads"]), int(row["gates"]), int(row["fgates"])) != counts:
             why.append("reads=%s gates=%s fgates=%s marked patched"
                        % (row["reads"], row["gates"], row["fgates"]))
         diff = [i for i, (got, exp) in enumerate(zip(rec, want)) if got != exp]
@@ -370,7 +416,7 @@ def main():
             why.append("%d site(s) wrong, first #%d" % (len(diff), diff[0]))
         if why:
             cbad.append("%s at %d: %s" % (row["case"], k, "; ".join(why)))
-    print("frame clocks, every write rejected in turn (%d) and 3 stranded: %d wrong"
+    print("frame clocks, 4 pause cases, every write rejected in turn (%d) and 3 stranded: %d wrong"
           % (ncw, len(cbad)))
     for b in cbad[:8]:
         print("  FAIL " + b)

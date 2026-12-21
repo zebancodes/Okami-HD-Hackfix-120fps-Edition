@@ -52,7 +52,7 @@ job() {  # expect(pass|fail) name args...: runs in the background, at most JOBS 
 
 # the longest first, so the rest fill in around them
 job pass world_anims tools/verify_world_anims.py --states 64 --seed "$SEED"
-for b in scale root gate literal mask2 smode intn; do
+for b in scale root gate literal mask2 smode intn ratio countn; do
     job fail world_anims_break_$b tools/verify_world_anims.py --states $BREAK_STATES \
         --seed "$SEED" --break $b
 done
@@ -63,10 +63,20 @@ job fail cave_pressure_break_old tools/verify_cave_pressure.py --break old
 job pass check_patch_sites tools/check_patch_sites.py
 job pass check_defaults tools/check_defaults.py
 job fail check_defaults_break_integers tools/check_defaults.py --break integers
+job fail check_defaults_break_room tools/check_defaults.py --break room
+job fail check_defaults_break_pool tools/check_defaults.py --break pool
+job fail check_defaults_break_sound tools/check_defaults.py --break sound
+job pass audio tools/verify_audio.py
+for b in stale empty late window perframe order gallery; do
+    job fail audio_break_$b tools/verify_audio.py --break "$b"
+done
+job pass gallery_music tools/gen_gallery_music.py --check
+job fail gallery_music_break_id tools/gen_gallery_music.py --check --break id
 job pass pacing tools/verify_pacing.py
 job fail pacing_break_old tools/verify_pacing.py --break old
 job pass frame_time_clock tools/verify_frame_time_clock.py
 job fail frame_time_clock_break_clamp tools/verify_frame_time_clock.py --break clamp
+job fail frame_time_clock_break_mode tools/verify_frame_time_clock.py --break mode
 job pass engine_limiter tools/verify_engine_limiter.py
 job fail engine_limiter_break_loose tools/verify_engine_limiter.py --break loose
 job pass present_chain tools/verify_present_chain.py
@@ -74,6 +84,9 @@ job fail present_chain_break_copy tools/verify_present_chain.py --break copy
 job fail present_chain_break_settle tools/verify_present_chain.py --break settle
 job pass worker_spin tools/verify_worker_spin.py
 job fail worker_spin_break_short tools/verify_worker_spin.py --break short
+job pass kernel_pool tools/verify_kernel_pool.py
+job fail kernel_pool_break_site tools/verify_kernel_pool.py --break site
+job fail kernel_pool_break_stock tools/verify_kernel_pool.py --break stock
 job pass device_scan tools/verify_device_scan.py
 job fail device_scan_break_changes tools/verify_device_scan.py --break changes
 job pass skip_intro tools/verify_skip_intro.py
@@ -128,8 +141,18 @@ for b in tag kill clear hist; do
     job fail task_waits_break_$b tools/verify_task_waits.py --break $b
 done
 job pass variable_consumers tools/verify_variable_consumers.py
-for b in gate scale; do
+for b in gate scale again; do
     job fail variable_consumers_break_$b tools/verify_variable_consumers.py --break "$b"
+done
+job pass swing_ratio tools/verify_swing_ratio.py
+job fail swing_ratio_break_ratio tools/verify_swing_ratio.py --break ratio
+job pass rescale tools/verify_rescale.py
+for b in none guard; do
+    job fail rescale_break_$b tools/verify_rescale.py --break "$b"
+done
+job pass camera_follow tools/verify_camera_follow.py --seed "$SEED"
+for b in consumer speed mirror; do
+    job fail camera_follow_break_$b tools/verify_camera_follow.py --seed "$SEED" --break "$b"
 done
 job pass exact_triggers tools/verify_exact_triggers.py --seed "$SEED"
 for b in snap cross; do
@@ -143,6 +166,13 @@ done
 job fail enemy_watch_break_sample tools/verify_enemy_watch.py --break sample
 job fail draw_distance_break_factor tools/verify_draw_distance.py --break factor
 job fail draw_distance_break_fog tools/verify_draw_distance.py --break fog
+job fail draw_distance_break_auto tools/verify_draw_distance.py --break auto
+job fail draw_distance_break_hidden tools/verify_draw_distance.py --break hidden
+job fail draw_distance_break_draw tools/verify_draw_distance.py --break draw
+job pass pop_in tools/verify_pop_in.py --seed "$SEED"
+for b in flags order rfit census heap room limit items pool gate anscap ansroom; do
+    job fail pop_in_break_$b tools/verify_pop_in.py --seed "$SEED" --break "$b"
+done
 job pass shots tools/verify_shots.py
 job fail shots_break_white tools/verify_shots.py --break white
 wait

@@ -20,14 +20,35 @@ static void updateVariableConsumers(uint32_t fc, bool dupFrame) {
     const bool active = g_cfg.variableDt && clockActive && g_fcHooked && !g_fcStranded;
     const bool activeFlag = active && !g_phaseFixMuted;
     const bool activeMult = active && g_cfg.fixModeMultipliers && !g_timerFixMuted;
-    const bool skip = !g_frameClock.pulse60 || dupFrame;
-    *(volatile float*)(p + kVariableConsumersS60) = activeFlag ? g_frameClock.s60 : 1.0f;
+    // the clock's mode stream: the 60 Hz stream in a 60 Hz context; in a 30 Hz
+    // one up to two 60 Hz ticks start on a frame (below 60 fps), and the
+    // counters that can take a second step take it (the again bytes)
+    const FrameTimeClock& c = g_frameClock;
+    const uint8_t ticks = dupFrame ? 0 : c.ticks60;
+    const bool skip = ticks == 0;
+    // the audio's `count % 30 == 0` (fps / 2 at the pinned 60): the multiple of
+    // 30 a frame of two ticks passed, so the half-second sound is not missed
+    const uint32_t v = c.virtualFcMode60;
+    const bool crossed = ticks && v / 30u != (v - ticks) / 30u;
+    *(volatile float*)(p + kVariableConsumersS60) = activeFlag ? c.sMode60 : 1.0f;
     *(volatile uint32_t*)(p + kVariableConsumersVfc60) =
-        activeFlag ? g_frameClock.virtualFc60 : fc;
+        activeFlag ? (crossed ? v - v % 30u : v) : fc;
     p[kVariableConsumersSkipFlag] = activeFlag && skip;
     p[kVariableConsumersSkipMult] = activeMult && skip;
+    p[kVariableConsumersAgainFlag] = activeFlag && ticks > 1;
+    p[kVariableConsumersAgainMult] = activeMult && ticks > 1;
     p[kVariableConsumersActiveFlag] = activeFlag;
     p[kVariableConsumersActiveMult] = activeMult;
+    // the motion blend moves every frame: by this frame's share of the 60 Hz
+    // ticks left, counted from the phase it starts at, and counts a tick down
+    // on the frames they end on, as many as end (step 2 and phase 0 when unused)
+    p[kVariableConsumersFadeHold] = activeMult && dupFrame;
+    p[kVariableConsumersFadeEnd] = activeMult && !dupFrame ? c.lastTicks60 : 0;
+    *(volatile float*)(p + kVariableConsumersFadeStep) =
+        activeMult ? 2.0f * g_frameClock.s30 : 2.0f;
+    *(volatile float*)(p + kVariableConsumersFadePhase) =
+        activeMult ? (float)g_frameClock.phase60 : 0.0f;
+    *(volatile float*)(p + kVariableConsumersOne) = 1.0f;
 }
 
 static void installVariableConsumers() {
@@ -221,7 +242,8 @@ extern "C" __declspec(dllexport) int OkamiVariableConsumersSelfTest(const char* 
     fprintf(csv, "case,vdt,active,passthrough,hook,stranded,phase_muted,mult_enabled,"
                  "timer_muted,dup,fc,dt,pulse,vfc,scale,stock,clock_stock,"
                  "divider,shift,fps,mode,mult,active_flag,skip_flag,active_mult,skip_mult,"
-                 "pool_scale,pool_vfc\n");
+                 "pool_scale,pool_vfc,fade_hold,fade_end,fade_step,fade_phase,one,"
+                 "ticks,vfcm,smode,last60,last_ticks,again_flag,again_mult\n");
     auto runTick = [&](const char* name, int64_t dt, bool dup, uint8_t stock) {
         // Model the writes at flower_tick before its shared tick hook.
         *divider = stock == 1 ? 2 : 4;
@@ -234,7 +256,8 @@ extern "C" __declspec(dllexport) int OkamiVariableConsumersSelfTest(const char* 
         updateModeMultipliers();
         frameClockOnTick();
         fprintf(csv, "%s,%d,%ld,%d,%d,%d,%ld,%d,%ld,%d,%u,%lld,%u,%u,%.9g,%u,%u,"
-                     "%u,%u,%u,%u,%d,%u,%u,%u,%u,%.9g,%u\n",
+                     "%u,%u,%u,%u,%d,%u,%u,%u,%u,%.9g,%u,%u,%u,%.9g,%.9g,%.9g,"
+                     "%u,%u,%.9g,%u,%u,%u,%u\n",
                 name, g_cfg.variableDt, g_fps60, g_cfg.passthrough, g_fcHooked, g_fcStranded,
                 g_phaseFixMuted, g_cfg.fixModeMultipliers, g_timerFixMuted, dup, *counter, dt,
                 g_frameClock.pulse60, g_frameClock.virtualFc60, (double)g_frameClock.s60,
@@ -242,7 +265,14 @@ extern "C" __declspec(dllexport) int OkamiVariableConsumersSelfTest(const char* 
                 g_vcPool[kVariableConsumersActiveFlag], g_vcPool[kVariableConsumersSkipFlag],
                 g_vcPool[kVariableConsumersActiveMult], g_vcPool[kVariableConsumersSkipMult],
                 (double)*(float*)(g_vcPool + kVariableConsumersS60),
-                *(uint32_t*)(g_vcPool + kVariableConsumersVfc60));
+                *(uint32_t*)(g_vcPool + kVariableConsumersVfc60),
+                g_vcPool[kVariableConsumersFadeHold], g_vcPool[kVariableConsumersFadeEnd],
+                (double)*(float*)(g_vcPool + kVariableConsumersFadeStep),
+                (double)*(float*)(g_vcPool + kVariableConsumersFadePhase),
+                (double)*(float*)(g_vcPool + kVariableConsumersOne),
+                g_frameClock.ticks60, g_frameClock.virtualFcMode60,
+                (double)g_frameClock.sMode60, g_frameClock.last60, g_frameClock.lastTicks60,
+                g_vcPool[kVariableConsumersAgainFlag], g_vcPool[kVariableConsumersAgainMult]);
     };
     g_cfg.variableDt = false;
     for (int hz : {30, 60, 120}) {
@@ -261,16 +291,22 @@ extern "C" __declspec(dllexport) int OkamiVariableConsumersSelfTest(const char* 
     runTick("f9_off", g_qpcFreq / 30, false, 2);
     setFrameRate(60, true);
     fails += !g_fps60 || !g_shadowOn || ps2Display != 0 || *g_shadowMode != 2 || *mode != 1;
+    // the last three below 60 fps in a 30 Hz context, where two 60 Hz ticks can
+    // start on one frame: 45 and 40 fps, and 17..33 ms frames; 1.25 s each
     constexpr const char* names[] = {"variable60", "variable144", "variable165",
-                                     "variable240", "vrr"};
-    const int rates[] = {60, 144, 165, 240, 165};
-    for (int s = 0; s < 5; s++) {
+                                     "variable240", "vrr", "variable45", "variable40",
+                                     "vrr_low"};
+    const int rates[] = {60, 144, 165, 240, 165, 45, 40, 40};
+    for (int s = 0; s < 8; s++) {
         g_frameClock = FrameTimeClock{};
         g_targetHz = rates[s];
-        for (int i = 0; i < rates[s]; i++) {
+        const bool low = s >= 5;
+        const int frames = low ? rates[s] + rates[s] / 4 : rates[s];
+        for (int i = 0; i < frames; i++) {
             const int64_t step = g_qpcFreq / rates[s];
-            const int64_t dt = s == 4 ? step * (65 + (i * 29 % 71)) / 100 : step;
-            const uint8_t stock = i % 19 < 11 ? 2 : 1;
+            const int64_t dt = s == 4 ? step * (65 + (i * 29 % 71)) / 100
+                               : s == 7 ? g_qpcFreq * (17 + i * 7 % 17) / 1000 : step;
+            const uint8_t stock = low || i % 19 < 11 ? 2 : 1;
             runTick(names[s], dt, false, stock);
             if (g_frameClock.pulse60 && i % 3 == 0) {
                 runTick(names[s], 0, true, stock);

@@ -56,9 +56,11 @@ Features
   focus requirement, beep, present sync interval, draw distance, chaining to
   another `dinput8` proxy); the development-era `okami.ini` is still read
   when it is the only one, with the development features on.
-- Draw distance (`DrawDistance`, 1 to 6, and `DrawDistanceKey` to cycle it
-  in game): placed objects, the grass tufts among them, drawn, faded and
-  updated out to that many times their stock distance.
+- Draw distance (`DrawDistance`, 1 to 6 or 0 for auto, and `DrawDistanceKey`
+  to cycle it in game): placed objects, the grass tufts among them, drawn,
+  faded and updated out to that many times their stock distance, or under
+  auto out to the fog's end; the spawners that bring scenery, items, map
+  pieces and villagers' stand-ins out follow it.
 - The HUD's and menus' integer clocks (`FixIntegerSkips`, on by default since
   1.0.4): the audited sites in [integer_skips.csv](animation/integer_skips.csv),
   among them the battle clock behind the results' time grade. Counters keep
@@ -1340,8 +1342,9 @@ the defaults apply with `Developer=0`.
 | `JumpTrace` | `0` | Log every 10 ms sample of a jump's climb (height, vertical velocity, physics flags). Noisy; for working on the jump. |
 | `Probes`, `ExtraGates`, `GateSets`, `GateSetNames`, `SetKey`, `MarkKey`, `GateTrace`, `WatchBytes` | (empty / off) | Diagnostics, see below. |
 | `ProxyDll` | (empty) | Forward DirectInput to another `dinput8` proxy instead of the system DLL, so this patch can coexist with mods that also ship a `DINPUT8.dll` (rename theirs and point at it here). |
-| `DrawDistance` | `1` | Placed objects' draw, fade and update distance times this, 1 (as shipped) to 6; see "Draw distance". |
-| `DrawDistanceKey` | `None` | Hotkey cycling `DrawDistance` 1 -> 6 -> 1 in game, saved like F9's rate (same key names as `ToggleKey`). With a key the code goes in even at `DrawDistance=1`. |
+| `DrawDistance` | `1` | Placed objects' draw, fade and update distance times this, 1 (as shipped) to 6; 0 = auto, fogged objects out to the fog's end. The spawners follow it. See "Draw distance". |
+| `DrawDistanceMax` | `32767` | Auto's ceiling in view-depth units, 1000 to 32767. |
+| `DrawDistanceKey` | `None` | Hotkey cycling `DrawDistance` 1 -> 6 -> auto -> 1 in game, saved like F9's rate (same key names as `ToggleKey`). With a key the code goes in even at `DrawDistance=1`. |
 
 An existing `okami.ini` in the game folder is never overwritten by
 `tools/deploy.py`.
@@ -1917,10 +1920,10 @@ by default it only fires while the game window is in the foreground.
 Draw distance
 -------------
 
-`DrawDistance` (1 = as shipped, up to 6) draws placed objects farther: the
-grass tufts, bushes, signs, rocks and the rest of the scenery, and objects
-in general. The stage's own geometry is not affected. It is an option, not
-a speed fix, and applies at every rate, F9's 30 included.
+`DrawDistance` (1 = as shipped, up to 6; 0 = auto) draws placed objects
+farther: the grass tufts, bushes, signs, rocks and the rest of the scenery,
+and objects in general. The stage's own geometry is not affected. It is an
+option, not a speed fix, and applies at every rate, F9's 30 included.
 
 - **What decides it.** A placed model (`cModel` and all 780 classes under
   it) is drawn while its view depth (`3E5F50`, the camera-space depth of its
@@ -1928,16 +1931,45 @@ a speed fix, and applies at every rate, F9's 30 included.
   `+D74` of that (`20C620`, vtable slot 1 of every one of them). The limits
   are set per class: 1000 by default, 600 to 5000 for most others, 20000 for
   the bosses, some from data. The patch multiplies the limit by k at the
-  seven places that read it to cull, fade, register and update an object
-  (`kDrawDistanceSites`). The other eleven readers stay as shipped: three
-  copies of a parent's limit into a child (scaling them would square k), a
-  floor of 2000, the fade width's setup, and six sound and activity ranges.
-  One of those, `ut90`'s at `227A45`, was scaled in 1.0.0 to 1.0.4: its
-  near/far state only starts, switches and stops a looping sound. The 304
-  classes with a cull of their own in slot 5 reach `cObjBase`'s (`20F1D0`)
-  from it, or never cull by distance at all (`cModel`'s own `20D030`,
-  `ut9a`'s `22A300`, `et00`'s `2E1620`), so the seven cover every placed
-  model's distance.
+  eight places that read it to cull, fade, register and update an object,
+  and to show the Mermaid Spring's effect (`kDrawDistanceSites`). The other
+  ten readers stay as shipped: three copies of a parent's limit into a child
+  (scaling them would square k), a floor of 2000, the fade width's setup,
+  and five activity ranges. One of those, `ut90`'s at `227A45`, was scaled
+  in 1.0.0 to 1.0.4: its near/far state only starts, switches and kills its
+  effect `0x2A8` (`1989F0` spawns an effect, `198670` kills effects by tag).
+  The eighth site, `gtfe`'s (the Mermaid Spring) at `2FE54C`, spawns the
+  spring's effect (`2/0x75`) only while the player is within the limit, on
+  the ground plane, and kills it past it, so a farther-drawn spring would
+  show without its effect; it scales with the rest. The 304 classes with a
+  cull of their own in slot 5 reach `cObjBase`'s (`20F1D0`) from it, or
+  never cull by distance at all (`cModel`'s own `20D030`, `ut9a`'s
+  `22A300`, `et00`'s `2E1620`), so the eight cover every placed model's
+  distance.
+- **Auto** (`DrawDistance=0`). The fog is opaque at its end: `Mesh_SetupFog`
+  (`3E3A90`) gives the vertex shader f = saturate((end - w) / (end - start))
+  and the pixel shaders blend lerp(fog colour, colour, f). So a fogged
+  object can be drawn out to the fog's end with nothing to pop: its limit
+  becomes max(+D72, min(fog end + its fade width +D74, `DrawDistanceMax`)),
+  and its fade lands past the end, where it is already the fog's colour.
+  The stubs read the fog live (the two floats above, and `main+B6ACC4`, whose
+  bit 3 turns the fog off, through `20BC15`), so time of day, areas and
+  event fog apply at once. An object keeps its stock limit when the fog is
+  off or garbage (its end not above its start, not in 1..10^7), when its
+  +D7E picks an override fog, when a part it draws (+D48, next at +5F8) has
+  a part flag (+70) of 1, 17, 18, 21 or 28 (no fog, another fog set), when
+  it draws no part, or when it has more than 64 parts: drawn without the
+  area's fog it would show sharp at the fog's end. A part with flag bit 0 is
+  not drawn at all (the part draws `20BBF0`, `20C220`, `20C4A0`, `20C520`,
+  `3E3E90` and `3E4030` return on it, `20C5D0`'s loop skips it), so its
+  other flags don't count. Until 2026-12-11 a hidden part kept the whole
+  object off auto: Kamiki's leafy trees (`vt17`, 25 of them, limits 1400,
+  1600 and 3000, fade width 150) hide the cut end of the trunk this way
+  (part flags `0x1080` and `0x1081`). `36FD70` hides part 1 and `36FFB0`
+  reveals it during the break reaction. These trees faded at their stock
+  limits well inside the fog while everything around them was drawn to it.
+  Others the same: `et44`, `gt12`, `ut94`, Amaterasu's `wp20`/`wp30`. Limits
+  of 0 or below stay as they are.
 - **What still limits it.** The camera's far plane is 60000 (`48326D`),
   well past 5000 x 6. The fog is set per area (start `main+B699C0`, end
   `+B699C4`, the floats `3E3CD3`/`3E3CDB` load into the fog constants), and
@@ -1947,25 +1979,234 @@ a speed fix, and applies at every rate, F9's 30 included.
   culled by distance: the 16-bit stubs clamp it at 32767 and the 32-bit ones
   never see a depth that large. Past 32767 the depth wraps in the stock game
   too.
-- **In game.** `DrawDistanceKey` cycles the factor 1 -> 2 -> ... -> 6 -> 1
-  with a notice, and saves it as `DrawDistance`. The stubs read the factor
-  at every use, so it applies from the next frame; at 1 they compute what
-  the game does for every limit from 0 to 32767 (et08's load stub, the one
-  that caps at 32767, would differ for a negative limit; every limit the
-  code sets as a constant is positive). With a key the code goes in even at
-  `DrawDistance=1`.
+- **The spawners** (`src/pop_in_runtime.h`). Drawing farther shows nothing
+  that does not exist, and four spawners bring objects out at fixed radii
+  around the player (`playerPos3`). They follow the mode:
+
+  | Spawner | Site | As shipped (in / out) | x k | Auto |
+  |---|---|---|---|---|
+  | Scenery and props (TRE records, `210F20`; +D72 = 200 r) | `210F45`..`210F60` | 200 r + 100 / + 200 | 200 r k + 100 / + 200 | at least R_auto / R_auto + 100 |
+  | Items and their hiding places (`49D600`, `49D980`; +D72 = 1000) | `49D677`, `49D9F7` | 20 r / 20 r + 100 | at least 1000 k + 100 | at least R_auto + 100 |
+  | Map pieces of the field areas (`376400`) | `376493`, `376486` | 2000 / 2100 | 2000 k / 2100 k | max(2000, min(fog end + 1000, max + 2000)) / + 100 |
+  | Villagers' stand-ins (`cHumanAlt`, `313170`) | `3131F0` | +68 (1600) | +68 x k | at least R_auto |
+
+  R_auto = min(fog end + 150, `DrawDistanceMax`), where a fogged object is
+  drawn to. No radius drops below the shipped one, and at k = 1 every stub
+  computes what the game does, bit for bit. The stand-in is patched where
+  `NpcEntry_WantsStandIn` reads its radius (`3131F0`), not where
+  `NpcEntry_Init` stores it, since the store runs at area setup, before the
+  fog is known.
+- **Vegetation at screen edges** (`SceneryAtScreenEdges=1`, experimental).
+  Fog compares depth along the camera axis. A tree near a corner can be
+  inside the fog end while outside the player's spherical spawn range.
+  With automatic distance, valid fog, a symmetric perspective projection
+  and verified enlarged area budgets, TRE types `0Bxx` use a wider floor.
+  Let `k = min(1.25, sqrt(1 + 1/P00² + 1/P11²))` for view 0 at `9CEE00`.
+  The spawn floor reaches `min(DrawDistanceMax, k × fog end + 150)` and
+  the keep floor adds 100. The room guard counts the same candidates
+  before capping either radius. The allowance applies in all directions
+  and cannot account for a detached camera. More plants can consume
+  object space and change the timing of initialization and interactions.
+- **The room guard.** Every object lives in the world vector (`9C6C18`)
+  and one typed list (`9C6DA8` for the map pieces, `9C6DB0` for the rest),
+  both sized at area setup from the area's `RHT` row and never grown;
+  `ObjList_HasRoom` (`359D60`) refuses a spawn once either is full. The
+  scenery spawner retries, but other spawners write through what they get
+  back (`ObjScroll_CreateFromRecord`, `37E570`, through its object and the
+  part `PartHeap_Alloc` returns), so extra scenery must not take the room
+  the game's own spawns count on. Each watcher tick (10 ms) the patch counts,
+  for both lists, the live objects that are not scenery records, the records
+  the game keeps anyway, and the extra candidates by distance, and caps the
+  scenery's spawn radius at R_fit: the largest radius at which the records
+  within it, the other live objects and a reserve of max(64, capacity / 4)
+  still fit. The part heap (`9CED38`, free count `9CED3C`) is a third budget,
+  in parts (the most any live scenery object has, per spawn), after the map
+  pieces still to stream (at most 16; the most any field area streams is 10).
+  A joint heap (`9C1F08`/`9C1F0C`) below its reserve stops the extension.
+  The object heap (`g_ObjHeap`, `9C6A90`, its size at +130) is a fourth
+  budget, in bytes: the live typed objects' blocks (the factory's size of
+  each one's type, +E6C), each record's own and a reserve of max(256 KB,
+  size / 4). When the room (below) enlarged the area, the reserves are
+  taken from the stock row's capacities, since the game's own spawns need
+  no more than they did.
+  Objects already out keep a second cap from half the reserve, so a radius
+  that shrinks does not kill what it just spawned. The items' floor is on
+  only when all the items it adds fit, first; the map pieces' radii only
+  while the part heap holds every piece still to come. The pieces' own list
+  always holds them all: in every field area each `RHT` row's type-0 count
+  is at least the area's `SCR` records (the closest, `rf0a`, 269 of 270).
+  The watcher reads the lists and the spawner's tables only while an area
+  runs: `GameMain_Task` (`492B40`) in state 4 (`GameFrame_Run`; its state
+  byte `main+B661D0`) and bit 31 of `main+B6ACC4` set (the task loops while
+  it is; the game quits when it clears), and each table and item record
+  inside `g_AreaHeap`'s region (`+20`, size `+130`; zero once destroyed).
+  At an area's teardown and at quit the game releases what they point to,
+  and at quit `Mem_DestroyHeaps` (`1BE200`) frees the heaps' memory itself:
+  until 2026-12-11 the watcher read a freed table there, three faults at
+  quit, caught and logged as `EXCEPTION` (`DINPUT8.dll+521AA` in 79f22441).
+  A table outside `g_AreaHeap` gives one `pop-in: area ...: spawner table
+  N is not in the area heap` line and the shipped radii there.
+  During a spawn `21104B` sets the record state to 2 before `2114F5` stores
+  the object. The low word of the old pointer can still hold a retry
+  delay. The watcher reads the model's part count at `+D75` within the
+  object heap and checks the factory type at `+E88` and the record again.
+  An unpublished or mismatched object counts as pending. This avoids
+  chasing part links while the game is recycling them.
+- **The room** (`PopInRoom`, on by default). `Area_CreateObjLists`
+  (`494C50`) sizes the lists, the object heap and the joint and part heaps
+  once per area from the area's `RHT` row (the row `g_AreaVariant` picks;
+  +0 the type-0 count, +2 the typed count, +4 the object heap / 8, +8, +C
+  and +10 the encounter, NPC and item heaps on `g_AreaHeap`, +14 the effect
+  heap / 2, +18 joints, +1A parts, both x1.5 in `0201` and `0F0A`). The
+  stock rows leave little past what the shipped radii bring out: Kamiki's
+  had room for about 30 of the 118 records auto wanted out. A hook at
+  `494C7F`, where the row's address is formed (`mov edi, ebx; shl rdi, 5;
+  add rdi, rax`), hands the game a copy when the draw distance is not 1 as
+  the area loads: typed + 1 for each record of the area's four `TRE` tables
+  (ids 1 to FFFE, as `ObjSpawner_Update` takes them) and 2 for each `ITS`
+  slot of the area's `.bin` (an item and its hiding place; at most 0x80);
+  the object heap + each record's block (the factory's size for its type,
+  `ObjFactory_Create` `3599D0`: the registry at `7A17B0`, the A, C and F
+  families) and 0x1238 for each item object; joints and parts + 4 for each
+  record and 2 for each item object (the scenery measured 2 to 3 parts a
+  spawn). The item heap (+10, on `g_AreaHeap`) doubles, by 16 MB at most,
+  when the area has item slots: the items' models live there, and with all
+  of them out at once Kamiki's used 3.4 of its 5 MB (the area with the
+  most slots for its heap, `rf02`, has 119 in 4.4 MB). The type-0 count,
+  the encounter and NPC heaps, the effect heap and the table id stay. The
+  function reads the row only through `rdi`
+  after the hook, at those ten fields, and the stub keeps every other
+  register and the flags as they were.
+- **Why it is safe.** The lists, the object heap, the joint and part heaps,
+  the map pieces' heap and the effect heap all come from flower_kernel's
+  default heap, a fixed region (64 MB as shipped, 128 MB with the room on:
+  see *The kernel pool*) that never
+  grows, and `ObjVec_Create`, `JointHeap_Create` and `PartHeap_Create` write
+  through what they get without a check. At area setup it holds about 440
+  bytes (five blocks, measured right before `494C50`): the teardown
+  (`GameMain_StateAreaTeardown`, state 5) frees the last area's budgets,
+  and the joint and part heaps free their old block before they make the
+  new one. The stock game's largest row (`rd05`) takes 48.2 MB of 64, so
+  whatever else an area puts there fits in the 15.8 MB that leaves. An
+  enlarged row is held to the heap's size less 24 MB (40 MB of the stock
+  64, 104 of 128) and to the largest free block less 24 MB, both on an
+  upper bound of its eleven blocks (sizes, 0x28-byte headers and alignment:
+  6 228 880 bytes for Kamiki's stock row, measured 6 228 592), so every
+  enlarged area leaves the default heap at least 8 MB more than `rd05` does
+  in 64 MB. A room that does not fit shrinks in sixteenths; a row past
+  the limit stays as shipped. With the heap as measured, every area's rows
+  are enlarged in full; the largest then takes 15.3 MB (`r104`), Kamiki 5.9
+  -> 9.3 MB. The item heap grows only while `g_AreaHeap` (256 MB, about
+  45 MB used in Kamiki and Shinshu) has a free block that holds the
+  encounter, NPC and item heaps with 64 MB to spare; the encounter and NPC
+  heaps are not touched (with everything out in Kamiki they used 1.0 of 8
+  and 0.8 of 18 MB), nor is the map pieces' list: the census above holds
+  for every row.
+- **The kernel pool.** flower_kernel makes the default heap in
+  `fk_KernelInitialize` (`fk+125E0`): `cHeap::createHeap(g_KernelDefaultHeap
+  11B130, 0x4000000, NULL, 2)`, reserved and committed at once in one
+  `VirtualAlloc` region (`ReserveRegion`, `fk+3FFC0`). Only flower_kernel's
+  DllMain runs it, on `DLL_PROCESS_ATTACH` (it is not exported); okami.exe
+  delay-loads flower_kernel, which imports this DLL (`DirectInput8Create`)
+  in its import table, so the loader runs our DllMain first. With
+  `PopInRoom=1` (read there, so the pool is set for the session; Passthrough
+  keeps it stock) the patch checks the 45 bytes of the site and writes
+  `0x8000000` over the size (`fk+12609`) before flower_kernel's own code
+  runs: in our DllMain when flower_kernel is already mapped (it is whenever
+  we load as its import), else from the loader's notification when it maps
+  it. A site that differs is refused and logged. The heap keeps its size in
+  a 32-bit field (`+0x130`) and each block's in another; 128 MB keeps them
+  far from 2^31, and `main.dll` only allocates from the heap and never reads
+  its size (`MemSystemInitialize`, `main+1BE2B0`, makes its own heaps
+  apart from it: the menu heap of `0x4000000`, `g_AreaHeap` 256 MB, the
+  decrypt heap 128 MB, the movie heap 96 MB). The room's limits then never
+  bind: every area fits in full at 64 MB already, with room to spare at
+  128.
+- **The other buffers** that fill with the objects out, surveyed: the
+  render packet pool (2048 a frame, not checked; models carry packets of
+  their own, the pool takes blob shadows, effects and text), the vertex
+  buffer pool (13 312, checked: it hands out nothing when full), the two
+  effect pools (1024 and 256, return nothing when full), the buckets' ordering
+  tables (linked, no limit), the collision list (`AKT`, linked, 0x88 per
+  object from the object heap, so the room covers it), the resource
+  manager's 40 request slots (when all are busy it runs the queue until
+  one frees) and the brush's 64-entry list (`Brush_CollectType300Objs`, no
+  caller). Measured with everything out (Kamiki, Shinshu Field, the room
+  on): at most 332 packets, 1 468 vertex buffers, 469 and 66 effects.
+  None has a limit the extra scenery comes near, and no fixed array grows
+  with an area's record count.
+- **In game.** `DrawDistanceKey` cycles 1 -> 2 -> ... -> 6 -> auto -> 1
+  with a notice, and saves it as `DrawDistance` (0 for auto). The stubs read
+  the factor and the auto switch at every use, so the draw distance changes
+  from the next frame and the spawners' radii from the watcher's next tick;
+  at 1 they compute what the game does for every limit from 0 to 32767
+  (et08's load stub, the one that caps at 32767, would differ for a negative
+  limit; every limit the code sets as a constant is positive). With a key
+  the code goes in even at `DrawDistance=1`.
 - **What it shows and costs.** A `fog:` line per area gives the fog's start
-  and end and how far a limit of 1000 and 5000 reach at the factor in force.
+  and end and how far a limit of 1000 and 5000 reach at the factor in force
+  (under auto: how far a fogged object's limit reaches). A `pop-in:` line
+  per area and once a minute while the mode is not 1 gives the lists, the
+  heaps and the radii (see "What the log tells you").
   A `frame work:` line a minute while the patch paces gives each frame's
   work against its slot (below); a factor change ends the window, so each
   factor gets lines of its own.
-- **Checks** (`tools/verify_draw_distance.py`; `--break factor` and `--break
-  fog` must fail, both in the suite): a census of every reader of `+D72` in
-  `.text` (21: the 7, the 11 kept and 3 `cVec` calls on another class's
-  `+D70`), no way into a site past its first byte, the DLL's own install with
-  each stub decoded, the flags dead after each load stub, every site under
-  Unicorn against the original at k = 1..6 (1 008 runs), and the fog's two
-  loads, its `end - start` and the game's own compare at `20C869`.
+- **Checks** (`tools/verify_draw_distance.py`; `--break factor`, `--break
+  fog`, `--break auto`, `--break hidden` (the reference lets a hidden part's
+  flags count) and `--break draw` (it expects a function that tests no part
+  flag to skip one) must fail, all in the suite): a census of every
+  reader of `+D72` in `.text` (21: the 8, the 10 kept and 3 `cVec` calls on
+  another class's `+D70`), no way into a site past its first byte, the DLL's
+  own install with each stub and its auto tail decoded, the flags dead after
+  each load stub, every site under Unicorn against the original at k = 1..6
+  (1 152 runs) and under auto with fake objects (hidden parts among them:
+  one, one with a no-fog flag, all) and fogs (2 160 runs), the fog's two
+  loads, its `end - start`, the game's own compare at `20C869` and the
+  fog-off flags' load at `20BC15`, and that each part draw named above
+  returns (or moves to the next part) on bit 0 calling nothing but the
+  stack-cookie check. `tools/verify_pop_in.py`
+  (`--break flags`, `order`, `rfit` and `census` must fail, all in the
+  suite): the spawners' sites and constants, no way into them, xmm0 dead
+  after the scenery site, the addresses the guard reads, the DLL's install
+  with each stub decoded, every stub under Unicorn against the original
+  (stock slots bit for bit the game), the census of the field areas' `RHT`
+  rows against their `SCR` records, and the guard on 600 cases against a
+  Python port (`--break heap`: the port forgets the object heap). The
+  snapshot (`--break gate`: the reference reads the lists while quitting):
+  `GameMain_Task`'s state byte, its six states, state 4 `GameFrame_Run`,
+  the bit-31 loop, `Mem_DestroyHeaps` destroying `g_AreaHeap`, then
+  `OkamiPopInSnapshotTest` runs the snapshot on a made-up image with what it
+  must not read unreadable: running it counts; quitting, at a teardown,
+  loading, with the heap destroyed, a table outside or past `g_AreaHeap`
+  it reads nothing; an item outside is skipped; the heap's memory freed with
+  its fields set faults while running (the old fault) and is not read once
+  quitting. For the
+  room (`--break room`: the port leaves out the item slots; `--break
+  limit`: it ignores the largest free block): the site's bytes and no way
+  into it, the row read only through `rdi` at its ten fields, the 1.5 in
+  `0201`/`0F0A`, the factory's sizes and registry, the `TRE` and `ITS`
+  readers, the budgets' heap calls (the joint and part heaps free first),
+  flower_kernel's `getNeedSize` run under Unicorn for the node sizes, the
+  stub decoded and run 200 times with a stand-in callee that spoils every
+  volatile register and the flags (all as the game's but `rdi`, the call on
+  an aligned stack), then `OkamiPopInRoomTest` sizes every `RHT` row of
+  every area with each of its `.bin` files at five heaps (64 and 128 MB, as
+  measured and at random; 2 205 cases) against a Python port, holding each
+  to the heap's size less 24 MB, the largest block less 24 MB and its
+  fields' ranges, every area in full at either size, and the item heap
+  within its `g_AreaHeap` bound (`--break items`: the port ignores it;
+  `--break pool`: the port takes the heap as 64 MB whatever its size).
+  `tools/verify_kernel_pool.py` checks the pool's site (the bytes, the
+  decode through the `createHeap` call and `MemDefaultHeapPtr`, no
+  relocations), that only flower_kernel's DllMain runs it and the import
+  order that puts our DllMain first, the heap's 32-bit size and its one
+  region, then loads the real flower_kernel with the built DLL as its
+  import in a process of its own and reads the heap it makes: 128 MB as
+  its import and when loaded before it, 64 MB with `PopInRoom=0`, and a
+  changed site refused (`--break site`, `--break stock` must fail).
+  `tools/check_defaults.py` keeps
+  `PopInRoom` on and the pool decided after the ini is read (`--break room`,
+  `--break pool` must fail).
 
 Scene control (in-game tests without a player)
 ----------------------------------------------
@@ -2141,7 +2382,35 @@ something is off:
   registration ...)` when ReLimiter or another tool did it first.
 - `fog: A to B here; at draw distance xk a limit of 1000 reaches ...`: the
   area's fog, when the draw distance is in, once per area (or a 5% change)
-  and at each factor change.
+  and at each factor change; under auto, `... at draw distance auto a
+  fogged object's limit reaches at least N (fog end + its fade width, at
+  most DrawDistanceMax M)`.
+- `pop-in: area AAAA, draw distance M, fog end F; typed n/cap, world
+  n/cap, parts free n/cap (P per spawn), joints free n/cap, object heap
+  used n/cap KB (room); TRE alive A of N, O of C past the shipped radii out;
+  R_fit R (keep K); floors: spawn S, keep S2, items I, map pieces P2,
+  stand-ins T (xX); since the area loaded: ...`: the spawners and the room
+  guard, 5 s after each area change, once a minute while the draw distance
+  is not 1, and at each mode change. `(room)`: the area loaded enlarged.
+  R_fit `none` means every candidate fits; 0 means none does (the shipped
+  radii only). The floors are what the stubs read now: 0 for the items
+  while they do not fit, 2000 for the map pieces while they stay as
+  shipped. The tail gives the peaks since the area loaded.
+- `pop-in: area AAAA: spawner table N is not in the area heap; the shipped
+  radii here`: once per area, should the area keep a scenery table outside
+  `g_AreaHeap` (none seen); the watcher then does not read it.
+- `pop-in room: area AAAA: typed a -> b, world a -> b, object heap a -> b
+  KB, parts a -> b, joints a -> b, item heap a -> b KB (for N TRE records,
+  I item slots; F/16 of the full room); budgets X -> Y MB of the P MB
+  default heap (limit L; ...)`:
+  once per area set up, the row the game got; or `stock budgets (why; ...)`
+  when it got its own (`PopInRoom=0`, draw distance 1 as it loaded, nothing
+  to make room for, no room under the limit).
+- `kernel pool: flower_kernel's default heap will be 128 MB, not 64 (...,
+  written in our DllMain, before flower_kernel's)` at the start (or
+  `written when the loader mapped flower_kernel`); `... as shipped, 64 MB
+  (PopInRoom=0)`; or why it stays as shipped (the site differs, it was too
+  late). The `pop-in room: hook ...` line then says the heap's size as made.
 - `EXCEPTION ... at <module+offset>` is logged for the first hard faults in
   the process, so a crash report can say which module faulted.
 
@@ -2314,6 +2583,55 @@ Project layout
 Changelog
 ---------
 
+**Unreleased**
+- Six experimental graphics options under `[Main]` default to 0. Set each
+  desired option to 1 and restart the game. The patch checks the relevant
+  instructions before making changes.
+- `PainterlyWater` adds moving, tapered highlights to selected river and
+  shoreline meshes in Kamiki and targets the restored lake in Shinshu.
+  Highlights use world coordinates and fade with distance. The shoreline
+  keeps the original opacity and alpha test. The option uses the system
+  D3DCompiler_47 and skips incompatible shader or constant-buffer bindings.
+  Live testing covered Kamiki. The restored lake still needs a visual check.
+- `SwimRipples` widens the centered wash in the player's existing swimming
+  wake by up to 9.5%. Only the four temporary draw corners change. Particle
+  creation, timing, the white ring and the lily pads keep their original
+  behavior. Both water options pause during the Celestial Brush and can
+  be enabled independently.
+- `DenserGrass` draws a smaller, angled companion on eligible grass tufts
+  and clusters. It reuses the plant's material, lighting and wind, with
+  one extra draw per eligible plant. The original plant still controls
+  culling. The extra blades can intersect uneven ground. No additional
+  actors or brush targets are created by this option.
+- `SceneryAtScreenEdges` can load vegetation earlier toward the edges
+  of the view with `DrawDistance=0` and `PopInRoom=1`. This uses real
+  scenery objects and remains subject to the area budgets.
+- The scenery watcher now reads the model's part count without walking
+  a potentially stale list during spawning. It checks that an item record
+  contains its range byte before reading it.
+- `PlayerContactShadow` shrinks the player's ordinary ground shadow as the
+  player rises. The width and length decrease by up to 10% and return to
+  their original values on landing. The game still sets the color, ground
+  alignment and offset. Other actors keep their original draws.
+- `AdaptiveBrushCurves` draws pronounced bends in the visible Celestial
+  Brush stroke with five to seven pieces. A triangle strip shares the
+  interior vertices and stays within the original 16 vertices per curve.
+  The texture runs continuously along the strip, so its grain can shift
+  slightly. Straight strokes, capture, recognition and replay keep the
+  original drawing path.
+- At startup the patch now makes up to eight attempts to pause the other
+  threads for the frame clocks. If it cannot read every thread's position,
+  or one is inside the tick or a gate detour, it resumes the threads and
+  logs the failed step and Windows error or the occupied address. It waits
+  1 ms between attempts and takes a fresh snapshot each time.
+- Once the threads are stopped, the patch checks each instruction again.
+  If any has changed or all eight attempts fail, it leaves the clock sites
+  untouched. It never retries a failed write.
+- `tools/verify_install_failure.py` checks recovery from temporary failures,
+  a context read that always fails, a tick that stays busy and a competing
+  edit. It checks the log, the bytes written and whether a waiting thread
+  can run again.
+
 **1.0.5** - frame pacing and CPU use.
 - Fixed: a frame that took longer than its period made the next one wait a
   whole period more. The grid restarted one period after the late frame, so
@@ -2427,10 +2745,39 @@ Changelog
   the slot, how evenly the frames go out (the gaps between presents), and
   the pacer's timer: how late it fired, and the waits that ended past their
   slot.
-- Fixed: `DrawDistance` also stretched one object's sound range. `ut90`'s
-  near/far state (`227A45`) only starts, switches and stops its looping
-  sound, like the five sound and activity ranges the option already left as
-  shipped. It is left as shipped too: seven sites, not eight.
+- Fixed: `DrawDistance` also stretched one object's activity range.
+  `ut90`'s near/far state (`227A45`) only starts, switches and kills its
+  effect, like the five activity ranges the option already left as shipped.
+  It is left as shipped too.
+- New: `DrawDistance=0`, auto: fogged objects are drawn out to the fog's
+  end, where the fog hides them anyway, at most `DrawDistanceMax` (32767 by
+  default); `DrawDistanceKey` cycles 1 -> 6 -> auto -> 1. Objects with a
+  hidden part (Kamiki's leafy trees) follow the fog too; they faded at
+  their stock limits.
+- New: the spawners follow the draw distance. Scenery and props, items,
+  the field areas' streamed map pieces and the villagers' stand-ins were
+  brought out at fixed radii (500 for most items, 700 to 1100 for most
+  scenery), so they still popped in at any draw distance. Their radii now
+  grow with it, the scenery's under a guard that keeps room in the game's
+  object lists and part heap for its own spawns.
+- New: areas load with room for that scenery (`PopInRoom`, on by default).
+  The object lists, the object heap and the joint and part heaps are sized
+  per area, and the shipped sizes left little past the shipped radii
+  (Kamiki had room for about 30 of the 118 records wanted). While the draw
+  distance is not 1, an area now loads with a slot, the bytes and the
+  parts for each of its scenery records and item slots, within the engine's
+  default heap less 24 MB (the largest area takes 15.3 MB with them; the
+  game's own largest, 48.2 MB), and the item heap doubles. With it the
+  default heap is made 128 MB instead of 64 at the start, so the limits
+  never bind. The room
+  guard counts the object heap's bytes as well, and no longer follows the
+  spawner's tables into the last area's freed data at an area change (a
+  fault it caught and logged as `EXCEPTION`), nor reads them at all while
+  an area loads or the game quits (three such faults at every quit).
+  `pop-in room:` log lines give each area's budgets.
+- Fixed: the Mermaid Spring (`gtfe`) drawn farther showed without its
+  effect, which it spawns only within its draw limit (`2FE54C`); that limit
+  now scales with the rest: eight sites.
 - New: `DrawDistanceKey` cycles the draw distance 1 -> 6 in game, with a
   notice, and saves it; `fog:` log lines give each area's fog and how far
   the usual limits reach at the factor in force (the fog is the real

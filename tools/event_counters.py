@@ -347,7 +347,8 @@ def timer_sites():
     import csv
     for r in csv.DictReader(open(os.path.join(root, "docs", "animation", "world_anims.csv"))):
         if r["status"] == "selected" and r["kind"] in (
-                "count", "count2", "countlast", "notyet", "notyetneg", "notyetb", "notyett"):
+                "count", "countn", "count2", "countlast", "notyet", "notyetneg", "notyetb",
+                "notyett"):
             out[int(r["site"], 16)] = "world_anims.h " + r["kind"]
     return out
 

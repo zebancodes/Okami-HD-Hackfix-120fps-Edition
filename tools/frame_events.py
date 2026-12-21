@@ -171,7 +171,7 @@ def paced_counters():
     pacing family steps on stock ticks only (coverage.csv's family; for
     world_anims.h a count row), so each value lasts N ticks at N x"""
     import gen_world_anims as gwa
-    counts = {rva for _g, kind, rva, *_r in gwa.MANIFEST if kind in ("count", "count2")}
+    counts = {rva for _g, kind, rva, *_r in gwa.MANIFEST if kind in ("count", "countn", "count2")}
     docs = os.path.join(os.path.dirname(HERE), "docs", "animation")
     cov = {r["site"]: r for r in csv.DictReader(open(os.path.join(docs, "coverage.csv"),
                                                       encoding="utf-8"))}

@@ -16,12 +16,14 @@ For every `bool fix...` member of Config:
   * applyReleaseDefaults does not set it;
   * release/okami_hackfix.ini does not set it to 0.
 A flag in OFF must be off in both places and must not name a family that
-coverage.csv credits.
+coverage.csv credits. The options in ON (not fix families, but on for
+players all the same) are held to the same three rules.
 
-    .venv/Scripts/python tools/check_defaults.py [--break integers]
+    .venv/Scripts/python tools/check_defaults.py [--break integers|room|pool|sound]
 
 `--break integers` checks a copy of the source with FixIntegerSkips back at
-its 1.0.3 defaults, and must fail.
+its 1.0.3 defaults, `--break room` one with PopInRoom off by default and
+`--break sound` one with the sinc resampler on and the pitch fix off; all must fail.
 """
 import argparse
 import csv
@@ -65,6 +67,28 @@ FAMILY_FLAG = {
     "kAirGateSites": "fixAirGates",
     "kRunPatchRva": "fixRunSpeed",
     "kStickDriftSites": "fixStickDrift",
+    "camera_follow.h": "fixCameraFollow",
+}
+
+
+# Options other than the fix families that players get on: the member, its ini key.
+ON = {
+    # custom music: streams data_pc\bgm\hq00.afs2 when present
+    "customMusic": "CustomMusic",
+    # the pop-in room: areas load with room for the scenery the draw distance
+    # brings out (tools/verify_pop_in.py sizes it on every area)
+    "popInRoom": "PopInRoom",
+}
+
+# Opt-in visual, sound and streaming enhancements that ship off until enabled in the ini.
+OPT_IN = {
+    "adaptiveBrushCurves": "AdaptiveBrushCurves",
+    "denserGrass": "DenserGrass",
+    "painterlyWater": "PainterlyWater",
+    "playerContactShadow": "PlayerContactShadow",
+    "sceneryAtScreenEdges": "SceneryAtScreenEdges",
+    "sincResampler": "SincResampler",
+    "swimRipples": "SwimRipples",
 }
 
 
@@ -119,6 +143,31 @@ def check(src, ini, credited):
             problems.append("%s: applyReleaseDefaults sets it" % flag)
         if key and ini_lines.get(key.lower()) == "0":
             problems.append("%s: release/okami_hackfix.ini sets %s=0" % (flag, key))
+    load = body(src, r"static void loadConfig\(\)\s*\{")
+    for opt, key in sorted(ON.items()):
+        m = re.search(r"\bbool\s+%s\s*=\s*(true|false)\s*;" % opt, config)
+        r = re.search(r"g_cfg\.%s\s*=\s*GetPrivateProfileIntA\(\s*sec\s*,\s*\"%s\"\s*,\s*([^,]+?)"
+                      r"\s*,\s*ini\s*\)" % (opt, key), load)
+        if not m or m.group(1) != "true":
+            problems.append("%s: Config default is not true" % opt)
+        if not r or r.group(1) != "1":
+            problems.append("%s: loadConfig does not read %s with default 1" % (opt, key))
+        if re.search(r"g_cfg\.%s\s*=" % opt, release):
+            problems.append("%s: applyReleaseDefaults sets it" % opt)
+        if ini_lines.get(key.lower()) == "0":
+            problems.append("%s: release/okami_hackfix.ini sets %s=0" % (opt, key))
+    for opt, key in sorted(OPT_IN.items()):
+        m = re.search(r"\bbool\s+%s\s*=\s*(true|false)\s*;" % opt, config)
+        r = re.search(r"g_cfg\.%s\s*=\s*GetPrivateProfileIntA\(\s*sec\s*,\s*\"%s\"\s*,\s*([^,]+?)"
+                      r"\s*,\s*ini\s*\)" % (opt, key), load)
+        if not m or m.group(1) != "false":
+            problems.append("%s: Config default is not false" % opt)
+        if not r or r.group(1) != "0":
+            problems.append("%s: loadConfig does not read %s with default 0" % (opt, key))
+        if re.search(r"g_cfg\.%s\s*=" % opt, release):
+            problems.append("%s: applyReleaseDefaults sets it" % opt)
+        if ini_lines.get(key.lower()) == "1":
+            problems.append("%s: release/okami_hackfix.ini sets %s=1" % (opt, key))
     for fam, flag in sorted(FAMILY_FLAG.items()):
         if flag not in members:
             problems.append("%s: its flag %s is not a Config member" % (fam, flag))
@@ -133,6 +182,25 @@ def check(src, ini, credited):
     return members, problems
 
 
+def pool_check(src, pop):
+    """The kernel pool follows PopInRoom: init() decides it after the ini is
+    read (and after the tracer build forces Passthrough), and only with the
+    room on and Passthrough off."""
+    problems = []
+    init = body(src, r"static void init\(\)\s*\{")
+    at, load = init.find("kernelPoolAtStart();"), init.find("loadConfig();")
+    if at < 0:
+        problems.append("kernel pool: init() does not call kernelPoolAtStart")
+    elif load < 0 or at < load or ("#endif" in init[load:] and at < init.index("#endif", load)):
+        problems.append("kernel pool: init() calls kernelPoolAtStart before the ini (and the "
+                        "tracer's Passthrough) are settled")
+    m = re.search(r"static void kernelPoolAtStart\(\)\s*\{\s*if \(([^)]*)\)", pop)
+    if not m or m.group(1).replace(" ", "") != "!g_cfg.popInRoom||g_cfg.passthrough":
+        problems.append("kernel pool: kernelPoolAtStart does not stay stock for PopInRoom=0 and "
+                        "Passthrough (%s)" % (m.group(1) if m else "not found"))
+    return problems
+
+
 def credited_families():
     fams = set()
     with open(COVERAGE, newline="") as f:
@@ -144,21 +212,39 @@ def credited_families():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--break", dest="brk", choices=["integers"], default=None)
+    ap.add_argument("--break", dest="brk", choices=["integers", "room", "pool", "sound"], default=None)
     args = ap.parse_args()
     src = open(SRC, encoding="utf-8").read()
+    pop = open(os.path.join(os.path.dirname(SRC), "pop_in_runtime.h"), encoding="utf-8").read()
     ini = open(RELEASE_INI, encoding="utf-8").read()
     if args.brk == "integers":
         src, n1 = re.subn(r"bool fixIntegerSkips = true;", "bool fixIntegerSkips = false;", src)
         src, n2 = re.subn(r"(\"FixIntegerSkips\",\s*)1(\s*,)", r"\g<1>0\2", src)
         if n1 != 1 or n2 != 1:
             sys.exit("--break integers: the two FixIntegerSkips defaults were not found")
+    if args.brk == "room":
+        src, n1 = re.subn(r"bool popInRoom = true;", "bool popInRoom = false;", src)
+        src, n2 = re.subn(r"(\"PopInRoom\",\s*)1(\s*,)", r"\g<1>0\2", src)
+        if n1 != 1 or n2 != 1:
+            sys.exit("--break room: the two PopInRoom defaults were not found")
+    if args.brk == "pool":
+        src, n1 = re.subn(r"\n    kernelPoolAtStart\(\);[^\n]*", "", src)
+        if n1 != 1:
+            sys.exit("--break pool: init's kernelPoolAtStart call was not found")
+    if args.brk == "sound":
+        src, n1 = re.subn(r"bool fixSoundPitch = true;", "bool fixSoundPitch = false;", src)
+        src, n2 = re.subn(r"(\"SincResampler\",\s*)0(\s*,)", r"\g<1>1\2", src)
+        if n1 != 1 or n2 != 1:
+            sys.exit("--break sound: the two defaults were not found")
     credited = credited_families()
     members, problems = check(src, ini, credited)
+    problems += pool_check(src, pop)
     on = sum(1 for f in members if f not in OFF)
     print("%d fix flags in Config: %d on by default, %d off by design (%s); "
-          "%d families credited by coverage.csv, each mapped to a flag that is on"
-          % (len(members), on, len(members) - on, ", ".join(sorted(OFF)), len(credited)))
+          "%d families credited by coverage.csv, each mapped to a flag that is on; "
+          "on as well: %s (and with it the kernel pool, decided in init after the ini)"
+          % (len(members), on, len(members) - on, ", ".join(sorted(OFF)), len(credited),
+             ", ".join(sorted(ON.values()))))
     for p in problems:
         print("  PROBLEM " + p)
     print("%s: %d problem(s)%s" % ("FAIL" if problems else "OK", len(problems),

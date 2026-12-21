@@ -4,6 +4,15 @@
 The DLL maps the image, installs the hooks, and records pool inputs from the
 real tick hook and F9's rate setter. Replay those inputs against the original
 instruction sequences, including their branches, stores, and arithmetic.
+
+The pool follows the frame clock's mode stream, modelled here apart from the
+60 Hz stream: below 60 fps in a 30 Hz context two 60 Hz ticks can start on one
+frame. Then the layout counters step twice, the screen fade's elapsed count a
+second time while short of its length, the motion blend's F50 counts down by
+the ticks that ended (never below 0), and the audio's count reads the multiple
+of 30 it passed. While every frame of a case has been at most 1/60 s, the pool
+must hold exactly what the 60 Hz stream gives. --break again never asks for
+the second step (must fail).
 """
 import argparse
 import csv
@@ -29,6 +38,7 @@ PAGE = 0x1000
 OBJ, STACK = 0x1000000, 0x2000000
 RSP = STACK + PAGE
 FREQ = 600000000
+FLOATS = {"scale", "pool_scale", "fade_step", "fade_phase", "one", "smode"}
 FPS = 0xB6AC44
 
 GPRS = X.UC_X86_REG_RAX, X.UC_X86_REG_RCX, X.UC_X86_REG_RDX, X.UC_X86_REG_RBX
@@ -57,6 +67,9 @@ FIELDS = {
     0x4B9D5B: (0xF50, "I"),
 }
 MULT = {0x1B2587, 0x1B2736, 0x1B2897, 0x1B2997, 0x4B9D5B}
+LAYOUT = {0x1B2587, 0x1B2736, 0x1B2897, 0x1B2997}   # step twice for two ticks
+FADE_INC = 0x3E2C34                                 # again while short of +C
+TWO_TICKS = {}                                      # site: cases checked with two ticks
 SCALE = {0x1C7FCA, 0x1C8084}
 AUDIO = {0x3B35EA, 0x3B3943}
 DOT_EXITS = {0x1C0BA9: 0x1C0BD0, 0x1C1156: 0x1C15BC}
@@ -117,25 +130,65 @@ def runtime_test(dll, main, out):
             for name in ("main", "pool")]
 
 
+def audio_count(v, ticks):
+    """the audio's count: the multiple of 30 a frame of two ticks passed"""
+    crossed = ticks and v // 30 != (v - ticks) // 30
+    return v - v % 30 if crossed else v
+
+
 def header_from_tick(row):
+    """the pool's header from the clock's mode stream as the DLL printed it"""
     active = row["vdt"] and row["active"] and not row["passthrough"]
     live = active and row["hook"] and not row["stranded"]
     flag = bool(live and not row["phase_muted"])
     mult = bool(live and row["mult_enabled"] and not row["timer_muted"])
-    skip = not row["pulse"] or row["dup"]
+    ticks = 0 if row["dup"] else row["ticks"]
+    skip = not ticks
     return (flag, flag and skip, mult, mult and skip,
-            row["scale"] if flag else 1.0, row["vfc"] if flag else row["fc"])
+            row["smode"] if flag else 1.0, audio_count(row["vfcm"], ticks) if flag else row["fc"])
+
+
+def again_from_tick(row):
+    flag, _, mult, *_ = header_from_tick(row)
+    two = not row["dup"] and row["ticks"] == 2
+    return int(flag and two), int(mult and two)
+
+
+def f32(x):
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+
+def twice_frac(a):
+    """accum60 from accum30, as the clock derives it."""
+    t = 2.0 * a
+    return max(t - 1.0, 0.0) if t >= 1.0 - 1e-9 else t
+
+
+def clock_advance(prev, due60, step30):
+    """frameTimeClockAdvance: returns the phase, this frame's 60 Hz end, the
+    carry, and its 60 Hz ends uncarried (0..2)"""
+    eps = 1e-9
+    a = prev + step30
+    end30 = a >= 1.0 - eps
+    end60 = end30 + (prev < 0.5 - eps and a >= 0.5 - eps) + (a >= 1.5 - eps)
+    if end30:
+        a = max(a - 1.0, 0.0)
+    due = min(due60 + end60, 2)
+    return a, due > 0, due - (due > 0), end60
 
 
 def read_ticks(path):
     with path.open(newline="") as f:
-        ticks = [{k: v if k == "case" else float(v) if k in ("scale", "pool_scale") else int(v)
+        ticks = [{k: v if k == "case" else float(v) if k in FLOATS else int(v)
                   for k, v in row.items()} for row in csv.DictReader(f)]
     freq = {"variable60": 60, "variable144": 144, "variable165": 165,
-            "variable240": 240, "vrr": 165}
+            "variable240": 240, "vrr": 165, "variable45": 45, "variable40": 40, "vrr_low": 40}
     last = None
     pulses = dict.fromkeys(freq, 0)
+    seconds = dict.fromkeys(freq, 0.0)
     dup = dict.fromkeys(freq, 0)
+    doubles = dict.fromkeys(freq, 0)
+    identical = 0
     for row in ticks:
         name = row["case"]
         running = row["vdt"] and row["active"] and not row["passthrough"]
@@ -149,28 +202,85 @@ def read_ticks(path):
                        ("active_flag", "skip_flag", "active_mult", "skip_mult", "pool_scale", "pool_vfc"))
         if actual != header_from_tick(row):
             raise ValueError(f"{name} frame {row['fc']}: pool header differs: {actual}")
+        if (row["again_flag"], row["again_mult"]) != again_from_tick(row):
+            raise ValueError(f"{name} frame {row['fc']}: again bytes differ")
+        mult = header_from_tick(row)[2]
+        fade = (row["fade_hold"], row["fade_step"], row["fade_phase"], row["one"])
+        if row["fade_end"] and not (mult and not row["dup"]):
+            raise ValueError(f"{name} frame {row['fc']}: fade end outside the clock")
+        if row["one"] != 1.0 or fade[0] != int(mult and row["dup"]) or (
+                not mult and fade[1:3] != (2.0, 0.0)) or (
+                mult and not (0.0 <= fade[2] < 1.0 and 0.0 < fade[1] <= 2.0)):
+            raise ValueError(f"{name} frame {row['fc']}: fade fields differ: {fade}")
         if name in freq:
             # Independently model the shipped hook's seed, clamp, and 60 Hz
             # phase accumulator, including an unchanged duplicate sample.
+            # The clock's one accumulator counts 30 Hz ticks; the 60 Hz ones
+            # are its halves. A tick's last frame is the one its time runs out
+            # on and its pulse fires on the next; one 60 Hz end is carried.
+            # The mode stream: in a 30 Hz context every 60 Hz end of the frame
+            # before starts a tick (up to two) and its share is 2 x step30; in
+            # a 60 Hz one it is the 60 Hz stream.
             if name != last:
-                scale, pulse, vfc, accum = 60 / freq[name], True, 1, 0.0
+                scale, pulse, vfc = min(60 / freq[name], 1.0), True, 1
+                step30, start = min(30 / freq[name], 1.0), 0.0
+                phase, ends60, due60, raw60 = clock_advance(0.0, 0, step30)
+                mticks, vfcm = 1, 1
+                clean = freq[name] >= 60
+                seconds[name] = 1 / freq[name]
             elif not row["dup"]:
-                scale = min(row["dt"] / FREQ * 60, 1.0)
-                accum += scale
-                pulse = accum >= 1.0 - 1e-9
-                if pulse:
-                    accum = max(0.0, accum - 1.0)
-                    vfc += 1
+                dt = min(max(row["dt"] / FREQ, 1 / 4000), 1 / 30)
+                clean = clean and dt <= 1 / 60
+                seconds[name] += dt
+                scale = min(dt * 60, 1.0)
+                pulse = ends60
+                vfc += pulse
+                mticks = pulse if row["clock_stock"] == 1 else raw60
+                vfcm += mticks
+                step30, start = min(dt * 30, 1.0), twice_frac(phase)
+                phase, ends60, due60, raw60 = clock_advance(phase, due60, step30)
+            smode = scale if row["clock_stock"] == 1 else 2 * step30
+            last_ticks = ends60 if row["clock_stock"] == 1 else raw60
             if row["pulse"] != pulse or row["vfc"] != vfc or abs(row["scale"] - scale) > 6e-8:
                 raise ValueError(f"{name} frame {row['fc']}: cadence differs")
-            pulses[name] += pulse and not row["dup"]
+            if row["ticks"] != mticks or row["vfcm"] != vfcm or \
+                    abs(row["smode"] - smode) > 1.2e-7 or row["last_ticks"] != last_ticks:
+                raise ValueError(f"{name} frame {row['fc']}: mode stream differs")
+            if header_from_tick(row)[2] and (f32(row["fade_step"]) != f32(2 * f32(step30))
+                                             or f32(row["fade_phase"]) != f32(start)
+                                             or row["fade_end"] != (0 if row["dup"] else
+                                                                    last_ticks)):
+                raise ValueError(f"{name} frame {row['fc']}: fade step, phase or end differs")
+            if clean:
+                # at 60 fps and above the pool is what the 60 Hz stream gives,
+                # bit for bit: the stream's printed values, and the old header
+                flag, _, mult, *_ = header_from_tick(row)
+                old_skip = not row["pulse"] or row["dup"]
+                old = (flag, flag and old_skip, mult, mult and old_skip,
+                       row["scale"] if flag else 1.0, row["vfc"] if flag else row["fc"])
+                if (row["ticks"], row["smode"], row["last_ticks"], row["vfcm"]) != \
+                        (row["pulse"], row["scale"], row["last60"], row["vfc"]) or \
+                        actual != old or row["again_flag"] or row["again_mult"] or \
+                        row["fade_end"] != (mult and not row["dup"] and row["last60"]):
+                    raise ValueError(f"{name} frame {row['fc']}: at dt <= 1/60 the pool "
+                                     f"differs from the 60 Hz stream's")
+                identical += 1
+            pulses[name] += 0 if row["dup"] else mticks
+            doubles[name] += not row["dup"] and mticks == 2
             dup[name] += row["dup"]
         last = name
-    if (not all(58 <= p <= 62 for p in pulses.values()) or not all(dup.values())
+    # the 30 Hz-context cases below 60 fps lose no 60 Hz tick (two a frame)
+    if (not all(abs(pulses[n] - 60 * seconds[n]) <= 2 for n in freq) or not all(dup.values())
+            or not all(doubles[n] for n in ("variable45", "variable40", "vrr_low"))
+            or any(doubles[n] for n in ("variable60", "variable144", "variable165",
+                                        "variable240", "vrr"))
             or sum(r["case"] == "f9_off" for r in ticks) != 2
             or sum(r["case"] == "f9_on" for r in ticks) != 1):
-        raise ValueError(f"incomplete rate or F9 coverage: {pulses}, {dup}")
-    print(f"Clock: {len(ticks)} rows, per-rate pulses {pulses}, pulse duplicates {dup}")
+        raise ValueError(f"incomplete rate or F9 coverage: {pulses}, {seconds}, {dup}, "
+                         f"{doubles}")
+    print(f"Clock: {len(ticks)} rows, per-rate 60 Hz ticks {pulses}, two-tick frames "
+          f"{doubles}, pulse duplicates {dup}")
+    print(f"At dt <= 1/60: {identical} rows hold exactly the 60 Hz stream's pool")
     print("Pin, stock-context sampling, F9 and multiplier state verified in the DLL")
     return ticks
 
@@ -262,15 +372,21 @@ def test_state(rng, rva, variant):
         struct.pack_into("<I", mem, 0x288, 18)
     if rva == 0x14C677:
         regs[0] = struct.unpack_from("<I", mem, 0xB0)[0] | (regs[0] & ~0xFFFFFFFF)
+    if rva == FADE_INC:
+        # the fade's length +C and its elapsed count in r10w: short by two, by
+        # one, at the start, and wrapping
+        struct.pack_into("<H", mem, 0xC, 40)
+        regs[10] = (regs[10] & ~0xFFFF) | (38, 39, 0, 65535)[variant % 4]
     if rva == 0x4B9D5B:
         regs[16 + 8] = (regs[16 + 8] & ~0xFFFFFFFF) | 0x40C00000  # xmm8 = 6
     return regs, bytes(mem)
 
 
-def compare(orig, patched, rva, raw, regs, mem, row, i, constants):
+def compare(orig, patched, rva, raw, regs, mem, row, i, constants, broken=None):
     resume = rva + len(raw)
     stops = STOPS.get(rva, (resume,))
     active, skip, _, skip_mult, scale, vfc = header_from_tick(row)
+    again_flag, again_mult = again_from_tick(row)
     gate = skip_mult if rva in MULT else skip
     if rva in SCALE:
         gate = False
@@ -289,13 +405,35 @@ def compare(orig, patched, rva, raw, regs, mem, row, i, constants):
     ignore_flags = False
     count = not gate
     if rva == 0x4B9D5B:
-        nonzero = struct.unpack_from("<I", mem, 0xF50)[0] != 0
-        count = nonzero and not gate
+        # Inactive: the stock blend. Active: held on a repeated frame, else
+        # the pose moves step / (F50 - phase) of the way (1 once that is
+        # reached) and F50 counts down on the frame a 60 Hz tick ends on.
+        n = struct.unpack_from("<I", mem, 0xF50)[0]
+        mult = header_from_tick(row)[2]
+        hold, step, phase = row["fade_hold"], f32(row["fade_step"]), f32(row["fade_phase"])
+        count = n != 0 and not (mult and hold)
         orig.set_state(expected_regs, mem, fps, int_n)
         expected = orig.run(rva, (resume, 0x4B9D89))
-        if nonzero and gate:
+        if n and mult and hold:
             orig.stop = 0x4B9D91
-        elif nonzero:
+        elif n and mult:
+            r = f32(f32(float(n)) - phase)
+            w = 1.0 if step >= r else f32(step / r)
+            if row["fade_end"] > 1:
+                TWO_TICKS[rva] = TWO_TICKS.get(rva, 0) + 1
+            if row["fade_end"] > n:
+                TWO_TICKS["F50 floor"] = TWO_TICKS.get("F50 floor", 0) + 1
+            if row["fade_end"]:
+                # the 60 Hz ticks that ended (two can), never below 0
+                n = max(n - row["fade_end"], 0)
+                orig.mu.mem_write(OBJ + 0xF50, struct.pack("<I", n))
+            xmm = lambda x: struct.unpack("<I", struct.pack("<f", x))[0]
+            expected[0] = n                      # mov eax, ecx
+            expected[1] = OBJ                    # mov rcx, rbp
+            expected[16] = xmm(step if step >= r else w)
+            expected[17] = xmm(w)
+            orig.stop = 0x4B9D82
+        elif n:
             expected = orig.run(resume, stops)
     else:
         if rva in SCALE and active:
@@ -315,8 +453,22 @@ def compare(orig, patched, rva, raw, regs, mem, row, i, constants):
             else:
                 start = DOT_EXITS.get(rva, resume)
         orig.set_state(expected_regs, mem, fps, int_n)
-        expected = orig.run(start, stops)
-    if ignore_flags:
+        again = not gate and (rva in LAYOUT and again_mult or rva == FADE_INC and again_flag)
+        if again:
+            TWO_TICKS[rva] = TWO_TICKS.get(rva, 0) + 1
+        if again and rva in LAYOUT:
+            orig.run(start, (resume,))          # the inc, then the inc and on
+        elif again:
+            # inc r10w and its store, then once more while short of the length
+            orig.run(start, (resume,))
+            if orig.mu.reg_read(X.UC_X86_REG_R10) & 0xFFFF < \
+                    struct.unpack_from("<H", mem, 0xC)[0]:
+                orig.run(start, (resume,))
+            ignore_flags = True                 # dead: test al rewrites them
+        expected = orig.run(resume if again and rva == FADE_INC else start, stops)
+    if ignore_flags and rva == FADE_INC:
+        expected[-2] = actual[-2]
+    elif ignore_flags:
         if actual[-2] & 0x40:
             raise ValueError("skipped vibration left ZF set")
         expected[-2] = actual[-2]
@@ -334,7 +486,7 @@ def main():
     ap.add_argument("--dll", type=Path, default=ROOT / ".build" / "bin" / "dinput8.dll")
     ap.add_argument("--out", type=Path)
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--break", dest="broken", choices=("gate", "scale"))
+    ap.add_argument("--break", dest="broken", choices=("gate", "scale", "again"))
     args = ap.parse_args()
     h = parse_header()
     c = h["constants"]
@@ -385,6 +537,12 @@ def main():
         if args.broken == "gate":
             header[1] = False  # remove the flag group's pulse and duplicate gate
         patched.mu.mem_write(pool_base, struct.pack("<BBBBfI", *header))
+        again_flag, again_mult = again_from_tick(row)
+        if args.broken == "again":
+            again_flag = again_mult = 0  # the second 60 Hz tick never asked for
+        patched.mu.mem_write(pool_base + c["FadeHold"], struct.pack(
+            "<BBBBfff", row["fade_hold"], row["fade_end"], again_flag, again_mult,
+            row["fade_step"], row["fade_phase"], row["one"]))
         for i, (rva, _, raw) in enumerate(h["sites"]):
             cases = range(16) if name.startswith("fixed") else (j % 16,)
             for v in cases:
@@ -396,9 +554,14 @@ def main():
                 if heard:
                     sounds[name] = sounds.get(name, 0) + 1
                 checks[name] = checks.get(name, 0) + 1
-    for name in ("variable60", "variable144", "variable165", "variable240", "vrr"):
+    for name in ("variable60", "variable144", "variable165", "variable240", "vrr",
+                 "variable45", "variable40", "vrr_low"):
         if sounds.get(name) != 4:
             raise ValueError(f"{name}: expected two half-second events per audio site, got {sounds.get(name)}")
+    if set(TWO_TICKS) != LAYOUT | {FADE_INC, 0x4B9D5B, "F50 floor"}:
+        raise ValueError(f"two-tick coverage incomplete: {TWO_TICKS}")
+    print("Two-tick cases: " + ", ".join(f"{k:X}={v}" if isinstance(k, int) else f"{k}={v}"
+                                      for k, v in TWO_TICKS.items()))
     print("Unicorn states: " + ", ".join(f"{k}={v}" for k, v in checks.items()))
     print(f"variable consumers verified: {sum(checks.values())} cases across all 16 sites")
     return 0

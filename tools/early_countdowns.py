@@ -61,7 +61,7 @@ import event_counters as ec  # noqa: E402
 DOCS = os.path.join(os.path.dirname(HERE), "docs", "animation")
 PACING = ("world_anims.h", "action_timers.h", "memory_timers.h", "lea_timers.h",
           "integer_skips.h")
-GATING = ("notyet", "notyetneg", "notyetb", "notyetend", "notyett", "hold", "count", "countlast",
+GATING = ("notyet", "notyetneg", "notyetb", "notyetend", "notyett", "hold", "count", "countn", "countlast",
           "count2", "callgate", "callend")
 # which way a branch goes when the value it tests is 0 (test r, r / cmp x, 0)
 ZERO_TAKEN = {"je": True, "jne": False, "jle": True, "jg": False, "jbe": True, "ja": False,
@@ -426,7 +426,7 @@ def main():
             fam = next((label for lo, hi, label in timer_ranges
                         if lo <= store < hi or lo <= load < hi), fam)
             count_at = next((a for a in f.order if load <= a <= store and
-                             rows.get(a) in ("count", "countlast", "count2")), None)
+                             rows.get(a) in ("count", "countn", "countlast", "count2")), None)
             if count_at is not None:
                 fam = "world_anims.h"
             group = row_group.get(count_at) if fam == "world_anims.h" \
@@ -448,7 +448,7 @@ def main():
         if s["shape"] != "counter" or s["step"] != "-1" or s["load"] in (s["site"], ""):
             continue
         store = int(s["site"], 16)
-        if rows.get(store) not in ("count", "count2", "countlast"):
+        if rows.get(store) not in ("count", "countn", "count2", "countlast"):
             continue
         fn = int(s["function"], 16)
         f = funcs.get(fn)

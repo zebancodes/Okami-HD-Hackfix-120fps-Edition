@@ -14,7 +14,7 @@ Steam Deck / Proton.
 
 **NOTICES:** if Microsoft Defender detects it as a virus, it is a false positive, you may need to restore the DLL if Defender quarantines it.
 
-**Draw distance:** `DrawDistance=2` in `okami_hackfix.ini` draws grass, scenery and objects twice as far, so they stop popping in near you (2 is recommended; up to 6, and 1 is as shipped).
+**Draw distance:** `DrawDistance=2` in `okami_hackfix.ini` draws grass, scenery and objects twice as far, and brings them, items and villagers out twice as far, so they stop popping in near you (2 is recommended; up to 6, 0 = auto: out to where the fog hides them, and 1 is as shipped). Areas then load with room for the extra scenery (`PopInRoom=1`, the default; 0 keeps the shipped budgets).
 
 ☕Like the work? Consider buying me a coffee! ko-fi.com/zebancodes ☕
 
