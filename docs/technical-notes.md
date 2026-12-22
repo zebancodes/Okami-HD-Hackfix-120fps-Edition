@@ -2620,6 +2620,8 @@ Changelog
   - `src/wind_gusts.h` lists the 42 plant types by ID and class. The same
     classes also build a clock, coral, a stone spire and seaweed, which
     stay still.
+  - `OkamiWindState` is exported for other mods that draw plants. It gives
+    the wind's clock and strength, so theirs can sway with the game's.
 - `SceneryAtScreenEdges` can load vegetation earlier toward the edges
   of the view with `DrawDistance=0` and `PopInRoom=1`. This uses real
   scenery objects and remains subject to the area budgets.

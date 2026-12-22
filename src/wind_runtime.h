@@ -178,3 +178,29 @@ static void command(const char* arg, char* out, size_t size) {
 }
 
 }  // namespace wind
+
+// For a mod that draws more plants and wants them to sway with the game's.
+// Set size to the bytes that out has room for. Returns the version, or 0 when
+// size is too small for the first one; later versions only add fields. Call it
+// on the frame thread while a frame is drawn: the clock then stands still.
+struct OkamiWind {
+    uint32_t size, version;
+    double seconds;    // the wind's clock, for wind_gusts::momentAt
+    float strength;    // and its amount: WindStrength and the area's share
+    uint32_t running;  // 0 = WindGusts is off, and nothing else counts
+};
+constexpr uint32_t kOkamiWindSize1 = 24;  // the first version's
+static_assert(sizeof(OkamiWind) == kOkamiWindSize1);
+
+extern "C" __declspec(dllexport) int OkamiWindState(OkamiWind* out) {
+    if (!out || out->size < kOkamiWindSize1) return 0;
+    out->version = 1;
+    out->seconds = wind::seconds;
+    out->running = wind::installed && wind::enabled;
+    out->strength = 0;
+    if (out->running) {
+        const auto area = wind::read<uint16_t>(g_eng.main + kPopAreaIdRva);
+        out->strength = wind_gusts::areaAmount(area) * .01f * g_cfg.windStrength;
+    }
+    return 1;
+}
