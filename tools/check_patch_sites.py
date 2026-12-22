@@ -667,9 +667,9 @@ def all_sites(img):
             raise ValueError("pop-in site duplicates another family at main+%X" % rva)
         sites[rva] = (label, len(raw), raw)
     DETOUR.add(POP_IN_DETOUR)
-    gfx = graphics_calls("shadowCalls", "grassCalls", "swimCalls", "brushCalls")
-    if len(gfx) != 6:
-        raise ValueError("graphics_runtime.h: expected 6 main.dll call hooks, got %d" % len(gfx))
+    gfx = graphics_calls("shadowCalls", "grassCalls", "swimCalls", "windCalls", "brushCalls")
+    if len(gfx) != 9:
+        raise ValueError("graphics_runtime.h: expected 9 main.dll call hooks, got %d" % len(gfx))
     print("  %-22s %4d entries (call hooks)" % ("graphics_runtime.h", len(gfx)))
     for rva, raw, label in gfx:
         if rva in sites:

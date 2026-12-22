@@ -8,6 +8,7 @@
 #include "contact_shadow.h"
 #include "grass_detail.h"
 #include "water_runtime.h"
+#include "wind_runtime.h"
 
 namespace graphics {
 
@@ -266,6 +267,10 @@ static const Call shadowCalls[] = {{0x3ACC1C, 0x3E7E70, (const void*)drawShadow}
 static const Call grassCalls[] = {{0x20BCF2, 0x20BD10, (const void*)drawRigid}};
 static const Call waterCalls[] = {{0xCDEA, 0x16D1, (const void*)water::drawIndexed}};
 static const Call swimCalls[] = {{0x191773, 0x1902C0, (const void*)water::project}};
+// The draw alone leans nothing until the group is complete.
+static const Call windCalls[] = {{0x4B64C9, 0x3E5C90, (const void*)wind::drawBuckets},
+                                 {0x4BA71C, 0x4BA9E0, (const void*)wind::updateObjects},
+                                 {0x4BA87E, 0x4BA9E0, (const void*)wind::updateObjects}};
 static const Call brushCalls[] = {{0x3E9D44, 0x3E7430, (const void*)writeInk},
                                   {0x1818F2, 0x17FE80, (const void*)drawCurve},
                                   {0x16FEAF, 0x181030, (const void*)drawStrokes}};
@@ -383,7 +388,7 @@ static bool installGroup(uint8_t* page, const char* name, const Call (&calls)[N]
 
 static void install() {
     if (!g_cfg.playerContactShadow && !g_cfg.adaptiveBrushCurves && !g_cfg.denserGrass &&
-        !g_cfg.painterlyWater && !g_cfg.swimRipples) return;
+        !g_cfg.painterlyWater && !g_cfg.swimRipples && !g_cfg.windGusts) return;
     if (!g_eng.main || nearImageSpan(g_eng.main) != 0x1150000 ||
         peTimestamp(g_eng.main) != 0x60E54536) {
         logf("graphics: unexpected main.dll, keeping original draws");
@@ -417,6 +422,12 @@ static void install() {
     }
     if (g_cfg.swimRipples)
         water::swimInstalled = installGroup(page + 192, "swim ripples", swimCalls, swimLayout);
+    if (g_cfg.windGusts) {
+        if (g_eng.timeScale)
+            wind::installed = installGroup(page + 256, "wind gusts", windCalls, wind::layout);
+        else
+            logf("wind gusts: no game clock, not patched");
+    }
 }
 
 static void sceneryCommand(const char* arg, char* out, size_t size) {

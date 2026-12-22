@@ -89,6 +89,7 @@ OPT_IN = {
     "sceneryAtScreenEdges": "SceneryAtScreenEdges",
     "sincResampler": "SincResampler",
     "swimRipples": "SwimRipples",
+    "windGusts": "WindGusts",
 }
 
 

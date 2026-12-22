@@ -29,13 +29,14 @@ inline bool makeTransform(const float* w, bool cluster, float* out) {
         return w[a] * w[b] + w[a + 1] * w[b + 1] + w[a + 2] * w[b + 2];
     };
     const float x2 = dot(0, 0), y2 = dot(4, 4), z2 = dot(8, 8);
-    // Leave flattened, mirrored or strongly skewed plants alone.
+    // Leave flattened, mirrored or strongly skewed plants alone. WindGusts
+    // tilts the up axis alone, by less than 8 degrees.
     if (x2 < .01f || x2 > 16 || y2 < .01f || y2 > 16 ||
         z2 < .01f || z2 > 16 || std::abs(x2 - z2) > .05f * x2) return false;
     const float volume = w[0] * (w[5] * w[10] - w[6] * w[9]) +
                          w[1] * (w[6] * w[8] - w[4] * w[10]) +
                          w[2] * (w[4] * w[9] - w[5] * w[8]);
-    if (volume <= 0 || volume * volume < .995f * x2 * y2 * z2) return false;
+    if (volume <= 0 || volume * volume < .975f * x2 * y2 * z2) return false;
 
     // Keep the second root within the existing patch of grass. Rotate in
     // its own ground plane so that the two sets of blades cross on slopes.

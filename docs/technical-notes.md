@@ -2241,7 +2241,9 @@ ini says `[Scene] Control=1`, which only `tools/scene.py`'s test ini does.
   list, not saved; with the scans, listings and device changes so far),
   `mmcss on|off` (the patch's MMCSS registration of the frame thread in or
   out, not saved), `fastload [on|off]` (fast loading, not saved; with the
-  frames run fast and shown so far and the screen's bytes), `log TEXT`.
+  frames run fast and shown so far and the screen's bytes), `wind [on|off]`
+  (`WindGusts`, not saved; with its clock, the plants leaning and the
+  largest lean), `log TEXT`.
 - **Shots.** In the shim before Present, the frame thread copies the back
   buffer to a staging texture (resolving it first if multisampled), reads it
   back on a later frame without waiting for the GPU, and hands it to a
@@ -2584,7 +2586,7 @@ Changelog
 ---------
 
 **Unreleased**
-- Six experimental graphics options under `[Main]` default to 0. Set each
+- Seven experimental graphics options under `[Main]` default to 0. Set each
   desired option to 1 and restart the game. The patch checks the relevant
   instructions before making changes.
 - `PainterlyWater` adds moving, tapered highlights to selected river and
@@ -2603,6 +2605,21 @@ Changelog
   one extra draw per eligible plant. The original plant still controls
   culling. The extra blades can intersect uneven ground. No additional
   actors or brush targets are created by this option.
+- `WindGusts` sends gusts of wind across the land. Trees, bushes, grass and
+  flowers lean with them and swing back a little, on top of their own sway.
+  The strongest gust leans a tree by 2 degrees and a grass tuft by 3.8;
+  `WindStrength` scales that. Caves and interiors get 30%.
+  - The lean depends on where a plant stands and on the wind's clock: three
+    waves that travel downwind at 660 to 1,050 units a second, and two
+    long, slow ones that bring calm spells. The clock counts the game's own
+    time, so it is the same at every frame rate and stops with the world.
+  - The plants lean only while the frame is drawn (`main+4B64C9`). Their
+    matrices are put back afterward, so collision, slashes, the brush and
+    drops are unaffected. A plant that is touched, cut or used in a scene
+    loses the wind within about a second.
+  - `src/wind_gusts.h` lists the 42 plant types by ID and class. The same
+    classes also build a clock, coral, a stone spire and seaweed, which
+    stay still.
 - `SceneryAtScreenEdges` can load vegetation earlier toward the edges
   of the view with `DrawDistance=0` and `PopInRoom=1`. This uses real
   scenery objects and remains subject to the area budgets.
