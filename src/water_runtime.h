@@ -40,9 +40,12 @@ static Layer surface(const uint8_t* model, const uint8_t* part, bool* calm = nul
     const auto* mesh = read<const uint8_t*>(part + 0x68);
     if (!record || !mesh || read<uint32_t>(mesh) != 0x0062646D ||
         read<uint32_t>(mesh + 4) != 0x30) return Layer::None;
+    // A shore that SmoothShores rounded has more points than its original.
+    const auto* copy = shore::copyOf(mesh);
     const auto layer = identify(area, group, read<uint16_t>(model + 0xE38), mesh[0x30 + 0x16],
                                 read<int8_t>(record + 0x14), read<int8_t>(record + 0x15),
-                                read<uint32_t>(part + 0xA4), read<uint32_t>(part + 0xAC));
+                                copy ? copy->points : read<uint32_t>(part + 0xA4),
+                                copy ? copy->indices : read<uint32_t>(part + 0xAC));
     // SCR flag 0x10 selects bucket 3 on the base, 15 on the moving tiles.
     if (read<uint32_t>(model + 0xD84) != (layer == Layer::Bank ? 15u : 3u)) return Layer::None;
     if (calm) *calm = layer == Layer::Lake || area == 0xF02;

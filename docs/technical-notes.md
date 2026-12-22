@@ -2243,7 +2243,8 @@ ini says `[Scene] Control=1`, which only `tools/scene.py`'s test ini does.
   out, not saved), `fastload [on|off]` (fast loading, not saved; with the
   frames run fast and shown so far and the screen's bytes), `wind [on|off]`
   (`WindGusts`, not saved; with its clock, the plants leaning and the
-  largest lean), `log TEXT`.
+  largest lean), `shores [on|off]` (`SmoothShores`, not saved and only for the
+  scenery made from then on; with the area's strips and points), `log TEXT`.
 - **Shots.** In the shim before Present, the frame thread copies the back
   buffer to a staging texture (resolving it first if multisampled), reads it
   back on a later frame without waiting for the GPU, and hands it to a
@@ -2622,6 +2623,23 @@ Changelog
     stay still.
   - `OkamiWindState` is exported for other mods that draw plants. It gives
     the wind's clock and strength, so theirs can sway with the game's.
+- `SmoothShores` rounds the painted waves along rivers, lakes and beaches. The
+  game draws them on flat strips with few points, so they turn in corners.
+  When an area's scenery is made, each strip of 59 textures in 53 areas that
+  scrolls toward its shore gets a refined copy of its mesh.
+  - The strip's own points stay where they are. An edge that runs along the
+    strip becomes a curve of five pieces through both ends, at most 24 units
+    from the straight line. An opaque edge against a bank stays straight, and
+    so does an edge whose curve would fold the strip.
+  - The copies are made from the player's own files at run time and take up to
+    400 KB and 2 ms in the largest area. They live in the patch's memory until
+    the game has released the last piece of the area (`main+494EAA`).
+  - Files, collision, the other scenery and the textures stay as they are.
+    `PainterlyWater` knows the refined strips by their original counts.
+  - The log has one line for each area: the strips refined and the points
+    before and after. In field areas a second line counts the strips that the
+    game made later, when the player came near.
+  - `src/shore_curves.h` lists the areas and textures.
 - `SceneryAtScreenEdges` can load vegetation earlier toward the edges
   of the view with `DrawDistance=0` and `PopInRoom=1`. This uses real
   scenery objects and remains subject to the area budgets.

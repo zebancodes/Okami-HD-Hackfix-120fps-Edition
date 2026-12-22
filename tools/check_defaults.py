@@ -88,6 +88,7 @@ OPT_IN = {
     "playerContactShadow": "PlayerContactShadow",
     "sceneryAtScreenEdges": "SceneryAtScreenEdges",
     "sincResampler": "SincResampler",
+    "smoothShores": "SmoothShores",
     "swimRipples": "SwimRipples",
     "windGusts": "WindGusts",
 }

@@ -7,6 +7,7 @@
 #include "brush_curve.h"
 #include "contact_shadow.h"
 #include "grass_detail.h"
+#include "shore_runtime.h"
 #include "water_runtime.h"
 #include "wind_runtime.h"
 
@@ -271,6 +272,12 @@ static const Call swimCalls[] = {{0x191773, 0x1902C0, (const void*)water::projec
 static const Call windCalls[] = {{0x4B64C9, 0x3E5C90, (const void*)wind::drawBuckets},
                                  {0x4BA71C, 0x4BA9E0, (const void*)wind::updateObjects},
                                  {0x4BA87E, 0x4BA9E0, (const void*)wind::updateObjects}};
+// Alone, the first two do nothing more than the game does. The draw pointers of
+// the others are for the stubs, which hand on the piece's record.
+static const Call shoreCalls[] = {{0x494EAA, 0x3DF0C0, (const void*)shore::createParts},
+                                  {0x49477A, 0x3761F0, (const void*)shore::createScenery},
+                                  {0x376730, 0x3DE890, (const void*)shore::setupPart},
+                                  {0x37E614, 0x3DE890, (const void*)shore::setupPart}};
 static const Call brushCalls[] = {{0x3E9D44, 0x3E7430, (const void*)writeInk},
                                   {0x1818F2, 0x17FE80, (const void*)drawCurve},
                                   {0x16FEAF, 0x181030, (const void*)drawStrokes}};
@@ -388,7 +395,7 @@ static bool installGroup(uint8_t* page, const char* name, const Call (&calls)[N]
 
 static void install() {
     if (!g_cfg.playerContactShadow && !g_cfg.adaptiveBrushCurves && !g_cfg.denserGrass &&
-        !g_cfg.painterlyWater && !g_cfg.swimRipples && !g_cfg.windGusts) return;
+        !g_cfg.painterlyWater && !g_cfg.swimRipples && !g_cfg.windGusts && !g_cfg.smoothShores) return;
     if (!g_eng.main || nearImageSpan(g_eng.main) != 0x1150000 ||
         peTimestamp(g_eng.main) != 0x60E54536) {
         logf("graphics: unexpected main.dll, keeping original draws");
@@ -427,6 +434,21 @@ static void install() {
             wind::installed = installGroup(page + 256, "wind gusts", windCalls, wind::layout);
         else
             logf("wind gusts: no game clock, not patched");
+    }
+    if (g_cfg.smoothShores) {
+        if (shore::reserve()) {
+            Call calls[std::size(shoreCalls)];
+            memcpy(calls, shoreCalls, sizeof(calls));
+            for (int i : {2, 3}) {
+                auto* stub = page + 512 + 32 * (i - 2);
+                shore::writeStub(stub, i == 3);
+                calls[i].draw = stub;
+            }
+            FlushInstructionCache(GetCurrentProcess(), page + 512, 64);
+            shore::installed = installGroup(page + 320, "smooth shores", calls, shore::layout);
+        } else {
+            logf("smooth shores: no memory, not patched");
+        }
     }
 }
 
