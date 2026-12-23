@@ -6048,8 +6048,14 @@ static bool findFog() {
     return true;
 }
 
-// All or none: a cull scaled without its fade band (or the reverse) would
-// pop objects in at a distance again. mode: 0 = auto, 1..6 = k.
+static int drawDistanceSiteCount() {
+    return (int)(sizeof(kDrawDistanceSites) / sizeof(kDrawDistanceSites[0]));
+}
+
+// All or none (writeGroup): a cull scaled without its fade band (or the
+// reverse) would pop objects in at a distance again. A prefix that cannot be
+// put back is made harmless by the factor 1, with which the stubs compute what
+// the game does. mode: 0 = auto, 1..6 = k.
 static void installDrawDistanceSites(uint8_t* cave, size_t caveSize, int mode, int maxDepth) {
     const int sites = (int)(sizeof(kDrawDistanceSites) / sizeof(kDrawDistanceSites[0]));
     g_drawDistanceDone = 0;
@@ -6098,20 +6104,78 @@ static void installDrawDistanceSites(uint8_t* cave, size_t caveSize, int mode, i
         stubs[i] = cur;
         cur += (n + 15) & ~(size_t)15;
     }
+    uint8_t patches[sizeof(kDrawDistanceSites) / sizeof(kDrawDistanceSites[0])][8];
+    GroupWrite writes[sizeof(kDrawDistanceSites) / sizeof(kDrawDistanceSites[0])];
+    memset(patches, 0x90, sizeof(patches));
     for (int i = 0; i < sites; i++) {
         uint8_t* site = g_eng.main + kDrawDistanceSites[i][0];
-        size_t len = kDrawDistanceSites[i][1] - kDrawDistanceSites[i][0];
-        uint8_t patch[8];
-        memset(patch, 0x90, sizeof(patch));
-        patch[0] = 0xE9;
         int32_t rel32 = (int32_t)((int64_t)stubs[i] - (int64_t)(site + 5));
-        memcpy(patch + 1, &rel32, 4);
-        if (!writeProtected(site, patch, len)) {
-            logf("draw distance: could not write main+%X (%d of %d written)",
-                 kDrawDistanceSites[i][0], g_drawDistanceDone, sites);
+        patches[i][0] = 0xE9;
+        memcpy(patches[i] + 1, &rel32, 4);
+        writes[i] = {site, patches[i], kDrawDistanceOrig[i],
+                     kDrawDistanceSites[i][1] - kDrawDistanceSites[i][0]};
+    }
+    // The game's other threads run this code: the jumps go in with them
+    // suspended and none stopped inside the bytes being replaced. Nothing is
+    // logged until they run again.
+    for (int attempt = 1; attempt <= 8; ++attempt) {
+        SuspendFailure failure{};
+        const bool complete = suspendOthers(&failure);
+        DWORD busyTid = 0;
+        uint32_t busySite = 0, busyRva = 0;
+        for (int i = 0; complete && !busySite && i < sites; i++) {
+            const DWORD64 from = (DWORD64)(g_eng.main + kDrawDistanceSites[i][0]);
+            const DWORD64 to = (DWORD64)(g_eng.main + kDrawDistanceSites[i][1]);
+            for (int t = 0; t < g_susCount; t++) {
+                if (g_susRip[t] > from && g_susRip[t] < to) {
+                    busyTid = g_susTid[t];
+                    busySite = kDrawDistanceSites[i][0];
+                    busyRva = (uint32_t)(g_susRip[t] - (DWORD64)g_eng.main);
+                    break;
+                }
+            }
+        }
+        if (!complete || busySite) {
+            resumeOthers();
+            if (attempt < 8) {
+                Sleep(1);
+                continue;
+            }
+            if (!complete) {
+                logf("draw distance: %s failed (tid %lu, error %lu), not patched", failure.stage,
+                     failure.tid, failure.error);
+            } else {
+                logf("draw distance: tid %lu stopped at main+%X, inside the site main+%X, not"
+                     " patched", busyTid, busyRva, busySite);
+            }
             return;
         }
-        g_drawDistanceDone++;
+        for (int i = 0; i < sites; i++) {
+            size_t len = kDrawDistanceSites[i][1] - kDrawDistanceSites[i][0];
+            if (memcmp(g_eng.main + kDrawDistanceSites[i][0], kDrawDistanceOrig[i], len) != 0) {
+                resumeOthers();
+                logf("draw distance: main+%X changed before write, not patched",
+                     kDrawDistanceSites[i][0]);
+                return;
+            }
+        }
+        const int kept = writeGroup(writes, sites);
+        if (kept > 0 && kept < sites) {
+            *g_drawFactor = 1;
+            *g_drawAuto = 0;
+        }
+        resumeOthers();
+        g_drawDistanceDone = kept;
+        if (kept == 0) {
+            logf("draw distance: a write failed; every write made was put back, not patched");
+            return;
+        }
+        if (kept < sites) {
+            logf("draw distance: a write failed and one could not be put back; the first %d of %d"
+                 " sites stay, computing what the game does", kept, sites);
+            return;
+        }
+        break;
     }
     if (mode == 0) {
         logf("draw distance: auto, %d of %d sites (fogged objects are drawn out to the fog's end,"
@@ -6135,17 +6199,13 @@ static void installDrawDistance() {
         return;
     }
     installDrawDistanceSites(cave, 4096, g_cfg.drawDistance, g_cfg.drawMax);
-    if (g_drawDistanceDone) {
+    if (g_drawDistanceDone == drawDistanceSiteCount()) {
         installPopIn();
         if (g_cfg.drawKeyVk) {
             logf("draw distance: %s cycles it 1 -> 2 -> ... -> 6 -> auto -> 1 in game (1 computes"
                  " what the game does)", g_cfg.drawKeyName);
         }
     }
-}
-
-static int drawDistanceSiteCount() {
-    return (int)(sizeof(kDrawDistanceSites) / sizeof(kDrawDistanceSites[0]));
 }
 
 // The factor in force: 1 when the stubs are not in (and under auto).
@@ -8490,6 +8550,9 @@ static void logFixState(const char* why) {
     const char* clocks = !g_cfg.fixFrameClocks ? "off(ini)"
                          : !g_fcHooked || g_fcStranded ? "NOT INSTALLED"
                                                        : abState(true, g_timerFixMuted);
+    const char* phase = g_cfg.fixPhaseSteps && !g_phasePool.patched
+                            ? "NOT INSTALLED"
+                            : abState(g_cfg.fixPhaseSteps, g_phaseFixMuted);
     logf("fix state (%s): fps=%s | movement=%s jump=%s timers=%s phase=%s clocks=%s integers=%s"
          " day=%s menus=%s world=%s | mask=%u speed=x%.3f jump=x%.3f",
          why,
@@ -8497,7 +8560,7 @@ static void logFixState(const char* why) {
          abState(g_cfg.fixRunSpeed, g_speedFixMuted),
          abState(g_cfg.fixJumpHeight, g_jumpFixMuted),
          abState(g_cfg.fixActionTimers, g_timerFixMuted),
-         abState(g_cfg.fixPhaseSteps, g_phaseFixMuted), clocks, integerSkipState(),
+         phase, clocks, integerSkipState(),
          dayClockState(), menuTransitionState(), worldAnimState(),
          (unsigned)g_timerLogicalMask,
          g_playerScale ? (double)*g_playerScale : 1.0,
@@ -8544,6 +8607,32 @@ static bool retargetConst(ConstPool& pool, uint32_t siteRva, uint32_t constRva,
     return true;
 }
 
+// retargetConst over one table with the game's other threads suspended, so no
+// instruction is fetched with half of its displacement written. Only the
+// displacement changes, so where a thread stopped does not matter; the retry is
+// for a suspension that did not complete. Nothing is logged until they run again.
+template <typename Site, size_t N>
+static bool retargetPool(ConstPool& pool, const char* name, const Site (&sites)[N]) {
+    for (int attempt = 1;; ++attempt) {
+        SuspendFailure failure{};
+        if (!suspendOthers(&failure)) {
+            resumeOthers();
+            if (attempt < 8) {
+                Sleep(1);
+                continue;
+            }
+            logf("%s: %s (tid %lu, error %lu), not patched", name, failure.stage, failure.tid,
+                 failure.error);
+            return false;
+        }
+        for (const Site& s : sites) {
+            retargetConst(pool, s.rva, s.constRva, s.orig);
+        }
+        resumeOthers();
+        return true;
+    }
+}
+
 static void installConstPools() {
     size_t bytes = sizeof(float) * 128;
     if (g_cfg.fixPhaseSteps && g_eng.main) {
@@ -8553,12 +8642,10 @@ static void installConstPools() {
         } else {
             g_phasePool.slot = (float*)cave;
             const int total = (int)(sizeof(kPhaseSites) / sizeof(kPhaseSites[0]));
-            for (int i = 0; i < total; i++) {
-                retargetConst(g_phasePool, kPhaseSites[i].rva, kPhaseSites[i].constRva,
-                              kPhaseSites[i].orig);
+            if (retargetPool(g_phasePool, "phase steps", kPhaseSites)) {
+                logf("phase steps: %d of %d instructions retargeted over %d constants",
+                     g_phasePool.patched, total, g_phasePool.count);
             }
-            logf("phase steps: %d of %d instructions retargeted over %d constants",
-                 g_phasePool.patched, total, g_phasePool.count);
         }
     }
     if (g_cfg.fixDecay && g_eng.main) {
@@ -8568,12 +8655,10 @@ static void installConstPools() {
         } else {
             g_decayPool.slot = (float*)cave;
             const int total = (int)(sizeof(kDecaySites) / sizeof(kDecaySites[0]));
-            for (int i = 0; i < total; i++) {
-                retargetConst(g_decayPool, kDecaySites[i].rva, kDecaySites[i].constRva,
-                              kDecaySites[i].orig);
+            if (retargetPool(g_decayPool, "decay factors", kDecaySites)) {
+                logf("decay factors: %d of %d instructions retargeted over %d factors",
+                     g_decayPool.patched, total, g_decayPool.count);
             }
-            logf("decay factors: %d of %d instructions retargeted over %d factors",
-                 g_decayPool.patched, total, g_decayPool.count);
         }
     }
     // the per-tick hook may already be running: it keeps the slots from here on
