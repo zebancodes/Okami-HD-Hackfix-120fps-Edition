@@ -282,11 +282,21 @@ static const Call brushCalls[] = {{0x3E9D44, 0x3E7430, (const void*)writeInk},
                                   {0x1818F2, 0x17FE80, (const void*)drawCurve},
                                   {0x16FEAF, 0x181030, (const void*)drawStrokes}};
 
+// The rigid draw at +20BD10 is only called, through the wrapper at +20BCF2, so
+// a detour at its entry works with ours. Accept the original prologue, a 5-byte
+// jump that leaves the rest of it, or a 14-byte one. The longer one ends inside
+// a mov and its trampoline returns to +20BD20, which grassLayout checks.
+static bool rigidEntry(const uint8_t* p) {
+    return !memcmp(p, "\x48\x89\x5C\x24\x08\x57\x48\x83\xEC\x60", 10) ||
+           (*p == 0xE9 && !memcmp(p + 5, "\x57\x48\x83\xEC\x60", 5)) ||
+           !memcmp(p, "\xFF\x25\x00\x00\x00\x00", 6);
+}
+
 static bool grassLayout(const uint8_t* m) {
     return !memcmp(m + 0x3DFEB9, "\x66\x83\x78\x08\x01\x77\x07\xE8\x2B\xBD\xE2\xFF", 12) &&
            !memcmp(m + 0x20BC79, "\xE8\xD2\xE1\xFA\xFF\x84\xC0\x74\x75", 9) &&
            !memcmp(m + 0x20BCEC, "\x48\x8B\xD7\x48\x8B\xCE", 6) &&
-           !memcmp(m + 0x20BD10, "\x48\x89\x5C\x24\x08\x57\x48\x83\xEC\x60", 10) &&
+           rigidEntry(m + 0x20BD10) &&
            !memcmp(m + 0x20BD20, "\x48\x8D\x51\x50", 4) &&
            !memcmp(m + 0x20BD66, "\xE8\x15\x00\x00\x00", 5) &&
            !memcmp(m + 0x20BDF6, "\x0F\x28\x00\x0F\x29\x46\x20", 7);
