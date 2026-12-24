@@ -2590,12 +2590,19 @@ Changelog
 - Seven experimental graphics options under `[Main]` default to 0. Set each
   desired option to 1 and restart the game. The patch checks the relevant
   instructions before making changes.
-- `PainterlyWater` adds moving, tapered highlights to selected river and
-  shoreline meshes in Kamiki and targets the restored lake in Shinshu.
-  Highlights use world coordinates and fade with distance. The shoreline
-  keeps the original opacity and alpha test. The option uses the system
-  D3DCompiler_47 and skips incompatible shader or constant-buffer bindings.
-  Live testing covered Kamiki. The restored lake still needs a visual check.
+- `PainterlyWater` adds moving, tapered highlights to selected rivers, lakes,
+  seas and their shorelines in 29 areas. Highlights use world coordinates and
+  fade with distance. The shoreline keeps the original opacity and alpha
+  test. The option uses the system D3DCompiler_47 and skips incompatible
+  shader or constant-buffer bindings.
+  - `src/water_detail.h` lists each surface by area, group and row, with the
+    texture, scroll and point counts it must have. Anything else stays as it
+    is.
+  - Waterfalls, rapids, cursed water, frozen lakes, boss arenas and most very
+    small pools are left out. So is the main lake on the Agata Forest map,
+    whose mesh includes a waterfall. The sea under Kamui's drift ice and a
+    few small pools, such as the one in Gale Shrine's gate room, are included.
+  - Live testing covered Kamiki. The other areas still need a visual check.
 - `SwimRipples` widens the centered wash in the player's existing swimming
   wake by up to 9.5%. Only the four temporary draw corners change. Particle
   creation, timing, the white ring and the lily pads keep their original
