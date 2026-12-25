@@ -267,7 +267,7 @@ struct Config {
     bool iniLegacy = false;     // the config came from okami.ini
     bool developer = false;     // A/B keys, harness, watches, status lines
     int defaultFps = 120;       // 30, 60 or 120 (the rate the game starts at)
-    bool variableDt = false;
+    bool variableDt = true;     // steps follow each frame's real time; false = fixed 30/60/120
     int targetFps = -1;         // -1 follows DefaultFps, 0 skips the Present pacer
     UINT toggleVk = VK_F9;      // 0 = disabled
     char toggleName[32] = "F9";
@@ -396,6 +396,17 @@ struct Config {
 };
 
 static Config g_cfg;
+
+// The offline self-tests that check the fixed 30/60/120 paths hold this:
+// VariableDt off until they return, then as it was.
+struct FixedRateScope {
+    const bool was = g_cfg.variableDt;
+    FixedRateScope() { g_cfg.variableDt = false; }
+    ~FixedRateScope() { g_cfg.variableDt = was; }
+    FixedRateScope(const FixedRateScope&) = delete;
+    FixedRateScope& operator=(const FixedRateScope&) = delete;
+};
+
 static char g_baseDir[MAX_PATH] = "";  // directory of this DLL, with trailing '\'
 static HINSTANCE g_ourInstance = nullptr;
 
@@ -511,7 +522,7 @@ static void loadConfig() {
         int fps = GetPrivateProfileIntA(sec, "DefaultFps", 120, ini);
         g_cfg.defaultFps = fps == 30 ? 30 : fps == 60 ? 60 : 120;
     }
-    g_cfg.variableDt = GetPrivateProfileIntA(sec, "VariableDt", 0, ini) != 0;
+    g_cfg.variableDt = GetPrivateProfileIntA(sec, "VariableDt", 1, ini) != 0;
     char targetText[32];
     GetPrivateProfileStringA(sec, "TargetFps", "-1", targetText, sizeof(targetText), ini);
     char* end = nullptr;
@@ -7458,6 +7469,7 @@ static void updateSlowFrame() {
 // (tick,fps,shadow,active,counter,copy) for the script to check the rates,
 // the continuity across switches and the identity with the fix off.
 extern "C" __declspec(dllexport) int OkamiSlowFrameSelfTest(const char* outDir) {
+    const FixedRateScope fixedRate;
     static uint32_t counter = 1000;
     static uint32_t copy = 0;
     static uint8_t shadow = 2;
@@ -9046,6 +9058,7 @@ extern "C" __declspec(dllexport) int OkamiCaveSelfTest(const char* mainPath, con
 // instructions with.
 extern "C" __declspec(dllexport) int OkamiConstPoolSelfTest(const char* mainPath,
                                                             const char* outDir) {
+    const FixedRateScope fixedRate;
     char path[MAX_PATH];
     snprintf(path, sizeof(path), "%s\\report.txt", outDir);
     FILE* rep = fopen(path, "w");
@@ -11294,6 +11307,7 @@ extern "C" __declspec(dllexport) int OkamiTurnRateSelfTest(const char* mainPath,
 // entry the watcher leaves at 30, 60 and 120 fps, muted and switched off.
 extern "C" __declspec(dllexport) int OkamiStickDriftSelfTest(const char* mainPath,
                                                             const char* outDir) {
+    const FixedRateScope fixedRate;
     char path[MAX_PATH];
     snprintf(path, sizeof(path), "%s\\report.txt", outDir);
     FILE* rep = fopen(path, "w");
@@ -11424,6 +11438,7 @@ extern "C" __declspec(dllexport) int OkamiDrawDistanceSelfTest(const char* mainP
 
 extern "C" __declspec(dllexport) int OkamiInstallFailSelfTest(const char* mainPath,
                                                               const char* outDir) {
+    const FixedRateScope fixedRate;
     char path[MAX_PATH];
     snprintf(path, sizeof(path), "%s\\report.txt", outDir);
     FILE* rep = fopen(path, "w");
@@ -12032,6 +12047,7 @@ static void updateSpeedFix() {
 // Offline animation-rate install and the real F9/A-B scale update.
 extern "C" __declspec(dllexport) int OkamiPlayerAnimRateSelfTest(const char* mainPath,
                                                                const char* outDir) {
+    const FixedRateScope fixedRate;
     char path[MAX_PATH];
     snprintf(path, sizeof(path), "%s\\report.txt", outDir);
     FILE* rep = fopen(path, "w");

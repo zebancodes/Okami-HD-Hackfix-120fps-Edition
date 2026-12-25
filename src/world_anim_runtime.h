@@ -777,6 +777,7 @@ static void installWorldAnims() {
 // the measurement's verdicts, then fail each write in turn.
 extern "C" __declspec(dllexport) int OkamiWorldAnimSelfTest(const char* mainPath,
                                                             const char* outDir) {
+    const FixedRateScope fixedRate;
     char path[MAX_PATH];
     snprintf(path, sizeof(path), "%s\\report.txt", outDir);
     FILE* rep = fopen(path, "w");

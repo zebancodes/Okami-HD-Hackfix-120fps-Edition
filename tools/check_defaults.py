@@ -78,6 +78,8 @@ ON = {
     # the pop-in room: areas load with room for the scenery the draw distance
     # brings out (tools/verify_pop_in.py sizes it on every area)
     "popInRoom": "PopInRoom",
+    # game speed follows real time at any frame rate, not the fixed 30/60/120
+    "variableDt": "VariableDt",
 }
 
 # Opt-in visual, sound and streaming enhancements that ship off until enabled in the ini.

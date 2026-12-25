@@ -442,6 +442,7 @@ static void installMenuTransitions() {
 // write in turn.
 extern "C" __declspec(dllexport) int OkamiMenuTransitionSelfTest(const char* mainPath,
                                                                  const char* outDir) {
+    const FixedRateScope fixedRate;
     char path[MAX_PATH];
     snprintf(path, sizeof(path), "%s\\report.txt", outDir);
     FILE* rep = fopen(path, "w");
