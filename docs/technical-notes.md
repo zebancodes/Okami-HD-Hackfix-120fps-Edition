@@ -2244,7 +2244,11 @@ ini says `[Scene] Control=1`, which only `tools/scene.py`'s test ini does.
   frames run fast and shown so far and the screen's bytes), `wind [on|off]`
   (`WindGusts`, not saved; with its clock, the plants leaning and the
   largest lean), `shores [on|off]` (`SmoothShores`, not saved and only for the
-  scenery made from then on; with the area's strips and points), `log TEXT`.
+  scenery made from then on; with the area's strips and points),
+  `petals [on|off|reset]` (`DriftingPetals`, not saved; with the area, what the
+  conditions say, whether the effect runs and how often it started. `story`
+  covers cursed ground too. A second start is normal when the game's camera
+  flight on a first visit leaves the trees), `log TEXT`.
 - **Shots.** In the shim before Present, the frame thread copies the back
   buffer to a staging texture (resolving it first if multisampled), reads it
   back on a later frame without waiting for the GPU, and hands it to a
@@ -2587,7 +2591,7 @@ Changelog
 ---------
 
 **Unreleased**
-- Seven experimental graphics options under `[Main]` default to 0. Set each
+- Nine experimental graphics options under `[Main]` default to 0. Set each
   desired option to 1 and restart the game. The patch checks the relevant
   instructions before making changes.
 - `PainterlyWater` adds moving, tapered highlights to selected rivers, lakes,
@@ -2602,7 +2606,9 @@ Changelog
     small pools are left out. So is the main lake on the Agata Forest map,
     whose mesh includes a waterfall. The sea under Kamui's drift ice and a
     few small pools, such as the one in Gale Shrine's gate room, are included.
-  - Live testing covered Kamiki. The other areas still need a visual check.
+  - Live testing covered nine areas: Kamiki, Shinshu Field, Ryoshima Coast,
+    North Ryoshima Coast, Kamui, and fishing at Sei-an, the lake at Sei-an,
+    Agata and Kamui. The other 20 still need a visual check.
 - `SwimRipples` widens the centered wash in the player's existing swimming
   wake by up to 9.5%. Only the four temporary draw corners change. Particle
   creation, timing, the white ring and the lily pads keep their original
@@ -2647,6 +2653,38 @@ Changelog
     before and after. In field areas a second line counts the strips that the
     game made later, when the player came near.
   - `src/shore_curves.h` lists the areas and textures.
+- `DriftingPetals` lets cherry petals or leaves drift past the camera in seven
+  areas that ship without them. The effects are the game's own: the petals are
+  Kamiki's, with 11 pieces, and the leaves are Shinshu Field's, with 7 pieces,
+  or with 5 pieces in some areas as in Taka Pass.
+  - Petals: Sei-an's aristocratic quarter and Kamiki in the past. Leaves: City
+    Checkpoint, Kusa Village, Agata Forest, Ryoshima Coast and North Ryoshima
+    Coast.
+  - They wait until the game counts the area as restored. Petals also wait for
+    every cherry tree outdoors to bloom. In the aristocratic quarter and on
+    both coasts they stop during the later fog or dark sky. In the past they
+    start with flag `0x300005`, which the game sets when the delivery there
+    finishes and the village's normal music returns.
+  - Indoors the game hides them, as it does Kamiki's. They also stay out of the
+    caves in Agata Forest and under Kamiki. At City Checkpoint and on the
+    coasts the leaves drift only near the trees.
+  - Some cursed patches are restored one at a time, even in an area that
+    already counts as restored. The game keeps a bit for each such group in the
+    area's save record (`+A0`, group n is bit 16 - n, bit 0 is the whole area;
+    `main+4378A0`) and hides the group's trees until it is set. No leaves drift
+    near a cursed patch: at City Checkpoint's west end (groups 1, 2, 4, 5, 7
+    and 8; the east end has none), one patch in Kusa Village (1), three places
+    in Agata Forest (1 to 3) and two groves on Ryoshima Coast (4, and 1 to 3).
+  - An area lists its effects in a table in its file. The patch copies the
+    table to its own memory with one more effect, number 29, and gives the game
+    that copy (`main+4946C9`). Files and the original table stay as they are.
+    If a table looks different or already uses the number, the area keeps its
+    own and the log says so.
+  - The conditions are checked each tick (`main+18E1BF`), just before the game
+    decides which effects run. It starts, fades and stops ours like its own.
+  - `src/petals_detail.h` lists the areas. A live test found leaves over the
+    cursed ground at City Checkpoint. The check for each group fixes that, but
+    it has not been tested live yet.
 - `SceneryAtScreenEdges` can load vegetation earlier toward the edges
   of the view with `DrawDistance=0` and `PopInRoom=1`. This uses real
   scenery objects and remains subject to the area budgets.

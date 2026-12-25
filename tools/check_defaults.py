@@ -84,6 +84,7 @@ ON = {
 OPT_IN = {
     "adaptiveBrushCurves": "AdaptiveBrushCurves",
     "denserGrass": "DenserGrass",
+    "driftingPetals": "DriftingPetals",
     "painterlyWater": "PainterlyWater",
     "playerContactShadow": "PlayerContactShadow",
     "sceneryAtScreenEdges": "SceneryAtScreenEdges",

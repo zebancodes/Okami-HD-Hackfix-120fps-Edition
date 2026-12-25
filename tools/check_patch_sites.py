@@ -668,9 +668,9 @@ def all_sites(img):
         sites[rva] = (label, len(raw), raw)
     DETOUR.add(POP_IN_DETOUR)
     gfx = graphics_calls("shadowCalls", "grassCalls", "swimCalls", "windCalls",
-                         "shoreCalls", "brushCalls")
-    if len(gfx) != 13:
-        raise ValueError("graphics_runtime.h: expected 13 main.dll call hooks, got %d" % len(gfx))
+                         "shoreCalls", "petalCalls", "brushCalls")
+    if len(gfx) != 15:
+        raise ValueError("graphics_runtime.h: expected 15 main.dll call hooks, got %d" % len(gfx))
     print("  %-22s %4d entries (call hooks)" % ("graphics_runtime.h", len(gfx)))
     for rva, raw, label in gfx:
         if rva in sites:

@@ -346,6 +346,7 @@ struct Config {
     bool swimRipples = false;         // separate the native swim ring layers
     bool windGusts = false;           // gusts that cross the land and lean the plants, drawing only
     bool smoothShores = false;        // rounder edges on the painted shore waves
+    bool driftingPetals = false;      // the game's petals and leaves in seven more areas
     int windStrength = 100;           // percent of the gusts' lean
     bool sceneryAtScreenEdges = false;  // wider automatic streaming for the edges of the view
     bool fixSoundPan = true;       // positioned mono sound effects panned by the game's own curve
@@ -685,6 +686,7 @@ static void loadConfig() {
     g_cfg.swimRipples = GetPrivateProfileIntA(sec, "SwimRipples", 0, ini) == 1;
     g_cfg.windGusts = GetPrivateProfileIntA(sec, "WindGusts", 0, ini) == 1;
     g_cfg.smoothShores = GetPrivateProfileIntA(sec, "SmoothShores", 0, ini) == 1;
+    g_cfg.driftingPetals = GetPrivateProfileIntA(sec, "DriftingPetals", 0, ini) == 1;
     g_cfg.windStrength =
         std::max(0, std::min(200, int(GetPrivateProfileIntA(sec, "WindStrength", 100, ini))));
     g_cfg.sceneryAtScreenEdges = GetPrivateProfileIntA(sec, "SceneryAtScreenEdges", 0, ini) == 1;
@@ -14529,6 +14531,7 @@ static void noteInstallProblems() {
         add(g_cfg.swimRipples && !water::swimInstalled, "swim ripples");
         add(g_cfg.windGusts && !wind::installed, "wind gusts");
         add(g_cfg.smoothShores && !shore::installed, "smooth shores");
+        add(g_cfg.driftingPetals && !petals::installed, "drifting petals");
         add(g_cfg.fixSoundPan && !audio::panInstalled, "sound panning");
         add(g_cfg.fixSoundPitch && !audio::pitchInstalled, "sound pitch");
         add(g_cfg.fixBgmFades && !audio::fadesInstalled, "bgm fades");
@@ -15655,6 +15658,10 @@ static bool sceneStep(SceneCmd& c, LONGLONG now, char* res, size_t resN) {
     }
     if (!strcmp(c.verb, "shores")) {
         shore::command(c.arg, res, resN);
+        return true;
+    }
+    if (!strcmp(c.verb, "petals")) {
+        petals::command(c.arg, res, resN);
         return true;
     }
     if (!strcmp(c.verb, "pos")) {

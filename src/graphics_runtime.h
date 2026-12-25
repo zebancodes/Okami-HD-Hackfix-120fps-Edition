@@ -7,6 +7,7 @@
 #include "brush_curve.h"
 #include "contact_shadow.h"
 #include "grass_detail.h"
+#include "petals_runtime.h"
 #include "shore_runtime.h"
 #include "water_runtime.h"
 #include "wind_runtime.h"
@@ -278,6 +279,9 @@ static const Call shoreCalls[] = {{0x494EAA, 0x3DF0C0, (const void*)shore::creat
                                   {0x49477A, 0x3761F0, (const void*)shore::createScenery},
                                   {0x376730, 0x3DE890, (const void*)shore::setupPart},
                                   {0x37E614, 0x3DE890, (const void*)shore::setupPart}};
+// Either one alone does what the game does.
+static const Call petalCalls[] = {{0x4946C9, 0x198000, (const void*)petals::setupArea},
+                                  {0x18E1BF, 0x198F40, (const void*)petals::updateAmbient}};
 static const Call brushCalls[] = {{0x3E9D44, 0x3E7430, (const void*)writeInk},
                                   {0x1818F2, 0x17FE80, (const void*)drawCurve},
                                   {0x16FEAF, 0x181030, (const void*)drawStrokes}};
@@ -405,7 +409,8 @@ static bool installGroup(uint8_t* page, const char* name, const Call (&calls)[N]
 
 static void install() {
     if (!g_cfg.playerContactShadow && !g_cfg.adaptiveBrushCurves && !g_cfg.denserGrass &&
-        !g_cfg.painterlyWater && !g_cfg.swimRipples && !g_cfg.windGusts && !g_cfg.smoothShores) return;
+        !g_cfg.painterlyWater && !g_cfg.swimRipples && !g_cfg.windGusts && !g_cfg.smoothShores &&
+        !g_cfg.driftingPetals) return;
     if (!g_eng.main || nearImageSpan(g_eng.main) != 0x1150000 ||
         peTimestamp(g_eng.main) != 0x60E54536) {
         logf("graphics: unexpected main.dll, keeping original draws");
@@ -460,6 +465,8 @@ static void install() {
             logf("smooth shores: no memory, not patched");
         }
     }
+    if (g_cfg.driftingPetals)
+        petals::installed = installGroup(page + 384, "drifting petals", petalCalls, petals::layout);
 }
 
 static void sceneryCommand(const char* arg, char* out, size_t size) {
