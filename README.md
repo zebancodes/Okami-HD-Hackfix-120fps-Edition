@@ -1,9 +1,11 @@
 # Okami HD High-FPS Patch
 
-Runs the Steam release of Okami HD at 60 or 120 fps instead of its fixed 30,
-with the game's timing kept intact: Amaterasu, enemies, effects, menus and
-timers move at the same real-time speed as in the original game. **F9** cycles
-30 / 60 / 120 fps in game; 30 is the game as shipped.
+Runs the Steam release of Okami HD at any frame rate (60, 120, 144, 165, 240
+and up, or uncapped) instead of its fixed 30, with the game's timing kept
+intact: Amaterasu, enemies, effects, cutscenes, menus and timers move at the
+same real-time speed as in the original game, with no slow motion when the
+frame rate dips, as long as it stays above 30 fps. It also fixes the game's
+sound panning, pitch and music fades, and adds nine visual upgrades.
 
 It is a `DINPUT8.dll` proxy that patches the game in memory when it starts.
 Nothing on disk is changed. Made for Steam build 6990973.
@@ -14,7 +16,13 @@ Steam Deck / Proton.
 
 **NOTICES:** if Microsoft Defender detects it as a virus, it is a false positive, you may need to restore the DLL if Defender quarantines it.
 
-**Draw distance:** `DrawDistance=2` in `okami_hackfix.ini` draws grass, scenery and objects twice as far, and brings them, items and villagers out twice as far, so they stop popping in near you (2 is recommended; up to 6, 0 = auto: out to where the fog hides them, and 1 is as shipped). Areas then load with room for the extra scenery (`PopInRoom=1`, the default; 0 keeps the shipped budgets).
+**Frame rate:** the game starts at 120 fps. Set `TargetFps` in `okami_hackfix.ini` for another limit (`30` to `1000`), or `0` for uncapped with a VRR display or your own limiter. **F9** switches between that and the game's own 30 fps timing. `VariableDt=0` brings back the fixed 30 / 60 / 120 modes of the earlier versions, where a dip slows the game down.
+
+**Visual upgrades:** all nine are on by default: `PlayerContactShadow`, `AdaptiveBrushCurves`, `DenserGrass`, `PainterlyWater`, `SwimRipples`, `WindGusts` (with `WindStrength`), `SmoothShores`, `DriftingPetals` and `SceneryAtScreenEdges` (which only applies with `DrawDistance=0` and `PopInRoom=1`). Set any of them to `0` and restart for the original look.
+
+**Draw distance:** `DrawDistance=2` in `okami_hackfix.ini` draws grass, scenery and objects twice as far, and brings them, items and villagers out twice as far, so they stop popping in near you (2 is recommended; up to 6, 0 = auto: out to where the fog hides them, and 1, the default, is as shipped). Areas then load with room for the extra scenery (`PopInRoom=1`, the default; 0 keeps the shipped budgets and memory).
+
+**Sound:** the fixes for stereo panning, the starting pitch of effects and voices, and layered music fades are always on. `SincResampler=1` (clearer effects and voices) and `AudioBufferMs=33` (less delay) are optional and off by default.
 
 ☕Like the work? Consider buying me a coffee! ko-fi.com/zebancodes ☕
 

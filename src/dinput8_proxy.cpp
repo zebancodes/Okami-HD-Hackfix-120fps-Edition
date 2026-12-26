@@ -59,7 +59,7 @@
 static FrameTimeClock g_frameClock = {};
 static bool g_fcHooked = false;  // the per-tick hook keeps the counters
 
-#define OKAMI_HACKFIX_VERSION "1.0.5"
+#define OKAMI_HACKFIX_VERSION "2.0.0"
 
 static bool readableRange(const void* p, size_t n);  // defined with the probes
 static uint8_t* allocNear(uint8_t* nearTo, size_t size);  // defined with the patch helpers
