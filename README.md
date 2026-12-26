@@ -24,6 +24,8 @@ Steam Deck / Proton.
 
 **Sound:** the fixes for stereo panning, the starting pitch of effects and voices, and layered music fades are always on. `SincResampler=1` (clearer effects and voices) and `AudioBufferMs=33` (less delay) are optional and off by default.
 
+**Recommended pairing:** pair this patch with **[RenoDX for Okami HD](https://www.nexusmods.com/okamihd/mods/11)** on Nexus Mods for native HDR10 with separate HUD brightness, NVIDIA DLSS/DLAA, painterly Living World Lighting, live GPU-repainted textures (plus custom DDS overrides), and 3D ground cover. When `WindGusts=1` is enabled here, the same gusts automatically drive RenoDX's 3D ground cover, and `PainterlyWater` pairs cleanly with its water reflections.
+
 ☕Like the work? Consider buying me a coffee! ko-fi.com/zebancodes ☕
 
 **Bugs:** If you happen to notice any bugs, please report them in the issues tab and I'll take a look when I can!

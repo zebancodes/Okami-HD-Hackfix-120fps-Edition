@@ -140,6 +140,12 @@ ReShade and its add-ons (RenoDX and ReLimiter included) and the Steam overlay
 work alongside the patch. To let ReLimiter or another limiter set the frame
 rate, use TargetFps=0.
 
+Recommended pairing: RenoDX for Okami HD on Nexus Mods
+(https://www.nexusmods.com/okamihd/mods/11) adds native HDR10 with separate
+HUD brightness, NVIDIA DLSS/DLAA, painterly Living World Lighting, live
+GPU-repainted textures, and 3D ground cover. With WindGusts=1, the same gusts
+automatically drive RenoDX's 3D ground cover.
+
 If another mod also comes as a DINPUT8.dll, rename that mod's file (for
 example to dinput8_other.dll), put both files in the game folder, and set
 ProxyDll=dinput8_other.dll in okami_hackfix.ini.
