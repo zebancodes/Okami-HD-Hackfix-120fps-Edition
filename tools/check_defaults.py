@@ -80,20 +80,21 @@ ON = {
     "popInRoom": "PopInRoom",
     # game speed follows real time at any frame rate, not the fixed 30/60/120
     "variableDt": "VariableDt",
-}
-
-# Opt-in visual, sound and streaming enhancements that ship off until enabled in the ini.
-OPT_IN = {
+    # the visual enhancements
     "adaptiveBrushCurves": "AdaptiveBrushCurves",
     "denserGrass": "DenserGrass",
     "driftingPetals": "DriftingPetals",
     "painterlyWater": "PainterlyWater",
     "playerContactShadow": "PlayerContactShadow",
     "sceneryAtScreenEdges": "SceneryAtScreenEdges",
-    "sincResampler": "SincResampler",
     "smoothShores": "SmoothShores",
     "swimRipples": "SwimRipples",
     "windGusts": "WindGusts",
+}
+
+# Opt-in sound enhancements that ship off until enabled in the ini.
+OPT_IN = {
+    "sincResampler": "SincResampler",
 }
 
 

@@ -339,16 +339,16 @@ struct Config {
     bool skipIntro = true;         // the boot's CAPCOM / HEXA DRIVE / CRIWARE logos skipped
     bool fastLoading = true;       // area changes' loading screens run as fast as they load
     bool nativeResolution = true;  // above 4K, the top resolution is the display's own
-    bool playerContactShadow = false;  // scale the ordinary player footprint in the air
-    bool adaptiveBrushCurves = false;  // refine visible curves inside the stock vertex budget
-    bool denserGrass = false;         // an extra draw on visible grass only
-    bool painterlyWater = false;      // world-space strokes on selected surfaces
-    bool swimRipples = false;         // separate the native swim ring layers
-    bool windGusts = false;           // gusts that cross the land and lean the plants, drawing only
-    bool smoothShores = false;        // rounder edges on the painted shore waves
-    bool driftingPetals = false;      // the game's petals and leaves in seven more areas
+    bool playerContactShadow = true;   // scale the ordinary player footprint in the air
+    bool adaptiveBrushCurves = true;   // refine visible curves inside the stock vertex budget
+    bool denserGrass = true;          // an extra draw on visible grass only
+    bool painterlyWater = true;       // world-space strokes on selected surfaces
+    bool swimRipples = true;          // separate the native swim ring layers
+    bool windGusts = true;            // gusts that cross the land and lean the plants, drawing only
+    bool smoothShores = true;         // rounder edges on the painted shore waves
+    bool driftingPetals = true;       // the game's petals and leaves in seven more areas
     int windStrength = 100;           // percent of the gusts' lean
-    bool sceneryAtScreenEdges = false;  // wider automatic streaming for the edges of the view
+    bool sceneryAtScreenEdges = true;   // wider automatic streaming for the edges of the view
     bool fixSoundPan = true;       // positioned mono sound effects panned by the game's own curve
     bool fixSoundPitch = true;     // sound effects start at their pitch, not a tick later or never
     bool fixBgmFades = true;       // layered music crossfades take their stock time at any rate
@@ -690,17 +690,17 @@ static void loadConfig() {
     g_cfg.skipIntro = GetPrivateProfileIntA(sec, "SkipIntro", 1, ini) != 0;
     g_cfg.fastLoading = GetPrivateProfileIntA(sec, "FastLoading", 1, ini) != 0;
     g_cfg.nativeResolution = GetPrivateProfileIntA(sec, "NativeResolution", 1, ini) != 0;
-    g_cfg.playerContactShadow = GetPrivateProfileIntA(sec, "PlayerContactShadow", 0, ini) == 1;
-    g_cfg.adaptiveBrushCurves = GetPrivateProfileIntA(sec, "AdaptiveBrushCurves", 0, ini) == 1;
-    g_cfg.denserGrass = GetPrivateProfileIntA(sec, "DenserGrass", 0, ini) == 1;
-    g_cfg.painterlyWater = GetPrivateProfileIntA(sec, "PainterlyWater", 0, ini) == 1;
-    g_cfg.swimRipples = GetPrivateProfileIntA(sec, "SwimRipples", 0, ini) == 1;
-    g_cfg.windGusts = GetPrivateProfileIntA(sec, "WindGusts", 0, ini) == 1;
-    g_cfg.smoothShores = GetPrivateProfileIntA(sec, "SmoothShores", 0, ini) == 1;
-    g_cfg.driftingPetals = GetPrivateProfileIntA(sec, "DriftingPetals", 0, ini) == 1;
+    g_cfg.playerContactShadow = GetPrivateProfileIntA(sec, "PlayerContactShadow", 1, ini) != 0;
+    g_cfg.adaptiveBrushCurves = GetPrivateProfileIntA(sec, "AdaptiveBrushCurves", 1, ini) != 0;
+    g_cfg.denserGrass = GetPrivateProfileIntA(sec, "DenserGrass", 1, ini) != 0;
+    g_cfg.painterlyWater = GetPrivateProfileIntA(sec, "PainterlyWater", 1, ini) != 0;
+    g_cfg.swimRipples = GetPrivateProfileIntA(sec, "SwimRipples", 1, ini) != 0;
+    g_cfg.windGusts = GetPrivateProfileIntA(sec, "WindGusts", 1, ini) != 0;
+    g_cfg.smoothShores = GetPrivateProfileIntA(sec, "SmoothShores", 1, ini) != 0;
+    g_cfg.driftingPetals = GetPrivateProfileIntA(sec, "DriftingPetals", 1, ini) != 0;
     g_cfg.windStrength =
         std::max(0, std::min(200, int(GetPrivateProfileIntA(sec, "WindStrength", 100, ini))));
-    g_cfg.sceneryAtScreenEdges = GetPrivateProfileIntA(sec, "SceneryAtScreenEdges", 0, ini) == 1;
+    g_cfg.sceneryAtScreenEdges = GetPrivateProfileIntA(sec, "SceneryAtScreenEdges", 1, ini) != 0;
     g_cfg.fixSoundPan = GetPrivateProfileIntA(sec, "FixSoundPan", 1, ini) != 0;
     g_cfg.fixSoundPitch = GetPrivateProfileIntA(sec, "FixSoundPitch", 1, ini) != 0;
     g_cfg.fixBgmFades = GetPrivateProfileIntA(sec, "FixBgmFades", 1, ini) != 0;
@@ -8798,6 +8798,7 @@ static const NearRequest kNearRequests[] = {
     {"task waits", kTaskWaitPoolSize},
     {"draw distance", 4096},
     {"player shadow and brush", 4096},
+    {"painterly water", 4096},  // near flower_kernel in the game, near main.dll here
     {"music path", 64},
     {"sound calls", 4096},
     {"harness", 4096},

@@ -2591,9 +2591,9 @@ Changelog
 ---------
 
 **Unreleased**
-- Nine experimental graphics options under `[Main]` default to 0. Set each
-  desired option to 1 and restart the game. The patch checks the relevant
-  instructions before making changes.
+- Nine graphics options under `[Main]` default to 1. To disable one, set it
+  to 0 and restart the game. The patch checks the relevant instructions
+  before making changes.
 - `PainterlyWater` adds moving, tapered highlights to selected rivers, lakes,
   seas and their shorelines in 29 areas. Highlights use world coordinates and
   fade with distance. The shoreline keeps the original opacity and alpha

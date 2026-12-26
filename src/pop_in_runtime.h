@@ -1729,7 +1729,11 @@ extern "C" __declspec(dllexport) int OkamiPopInSelfTest(const char* mainPath, co
         fclose(rep);
         return 1;
     }
+    // cave + 0x40 gets the normal scenery stub; the wider one is tested below.
+    const bool screenEdges = g_cfg.sceneryAtScreenEdges;
+    g_cfg.sceneryAtScreenEdges = false;
     installPopInSites(cave, 4096);
+    g_cfg.sceneryAtScreenEdges = screenEdges;
     if (g_popDone == kPopSiteCount) {
         installPopInRoom(cave, 4096);
     }
