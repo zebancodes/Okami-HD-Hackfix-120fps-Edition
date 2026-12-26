@@ -32,33 +32,45 @@ Steam Deck / Proton.
 
 The engine has a 60 fps mode of its own, which the stock game uses briefly
 during the title sequence: one byte makes it tick at 60 Hz with a time scale
-of 0.5. The original patch was built on that mode, and 120 fps extends it to a
-time scale of 0.25. The mode was never finished, though. The port scales
+of 0.5. Earlier releases built on that mode and extended it to a fixed 120 fps
+at a time scale of 0.25. The mode was never finished, though. The port scales
 physics by the time scale but leaves most durations and per-tick steps in
 30 fps units, so timers, effects, fades and many animations run twice as fast
-at 60 and four times as fast at 120. Most of this project is fixing that,
-under a few rules:
+at 60 and four times as fast at 120.
+
+In **2.0.0**, variable delta-time (`VariableDt=1`) is on by default. A
+per-tick hook measures the real elapsed frame time with `QueryPerformanceCounter`
+and feeds the matching step scale and virtual stock-rate pulses to every
+patched system, so movement, physics, timers, cutscenes and animations hold
+their original real-time speed across any frame rate (60, 120, 144, 165, 240+
+or uncapped) with no slow motion on frame dips above 30 fps. Setting
+`VariableDt=0` keeps the fixed 30 / 60 / 120 modes. All of this follows a few
+rules:
 
 - **Stock is the reference, per context.** Each rate is matched to what the
   unmodified game does in the same place: 30 Hz in play, 60 Hz in some menus.
-  N = fps / that rate.
+  In fixed modes N = fps / that rate; under variable delta-time each tick
+  scales by its measured elapsed fraction of a stock tick.
 - **Scale the step, never the state.** Stored values stay in stock units;
-  only how they are applied changes (`pos += vel / N`, `vel *= k^(1/N)`), so
-  any other code reading them still sees stock numbers.
+  only how they are applied changes (`pos += vel * s`, `vel *= k^s`), so any
+  other code reading them still sees stock numbers.
 - **Integers are skipped, not scaled.** Counters, random draws and sign flips
-  advance only on stock ticks, which is exactly stock behaviour with no
-  rounding.
+  advance only on stock ticks (fixed skip masks in fixed modes, virtual
+  stock-rate pulses under variable delta-time), which is exact stock behaviour
+  with no rounding.
 - **Nothing is patched on a guess.** A static census of the game code found
   12,485 places that might hold a per-tick quantity. Each one is patched, or
   excluded with a written reason, in `docs/animation`.
 - **Generated and proven.** Patch tables are generated from the game binary,
   never typed by hand. Each generator proves its sites against the code
   (control flow, register liveness, flags) and writes nothing on a mismatch.
-  An offline suite emulates the patched code against the original at N = 1, 2
-  and 4, and is itself checked by injecting faults it must catch.
+  An offline suite emulates the patched code against the original at fixed
+  N = 1, 2 and 4 as well as variable rates (144 / 165 / 240 Hz and VRR
+  jitter), and is itself checked by injecting faults it must catch.
 - **Install once, switch by data.** All code is written at start-up and F9
-  changes only data. At N = 1 every patch computes exactly what the original
-  did, so 30 fps mode behaves as the unmodified game.
+  changes only data. At N = 1 every timing patch computes exactly what the
+  original did, so 30 fps mode matches the unmodified game's timing (visual
+  options stay as configured at start-up).
 - **Fail safe.** Engine symbols are resolved by name and every byte is
   checked before it is written. On a game build it does not recognise, the
   patch changes nothing and says so on screen.
@@ -81,7 +93,10 @@ capstone, pefile and unicorn, and reads the installed game's `main.dll`.
 
 ## Repository
 
-- `src/`: the proxy (`dinput8_proxy.cpp`) and the generated patch tables.
+- `src/`: the proxy (`dinput8_proxy.cpp`), variable delta-time clock, audio
+  and visual enhancement runtimes (water, shores, wind, grass, petals, brush
+  curves, contact shadow, swim ripples, draw distance / pop-in room), and the
+  generated patch tables.
 - `tools/`: analysis, the generators (`gen_*.py`), the verifiers
   (`verify_*.py`, `survey_*.py`, `check_patch_sites.py`) and packaging.
 - `docs/technical-notes.md`: the patch fix by fix, with the measurements
