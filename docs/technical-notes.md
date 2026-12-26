@@ -6,12 +6,22 @@ each fix. The project's introduction is the [README](../README.md); the
 animation work's census and reading records are in [animation/](animation/).
 
 Unlocks the Steam PC release of Okami HD (大神絶景版) from its 30 fps
-presentation lock, with an in-game hotkey to switch between stock 30 fps
-and the engine's 60 fps configuration. Built and tested against build
-6990973 (buildid from `appmanifest_587620.acf`, latest as of 2026-09).
+presentation lock, with an in-game hotkey to switch between the unlocked
+rate and stock 30 fps. Built and tested against build 6990973 (buildid from
+`appmanifest_587620.acf`).
 
-**Status (2026-09): movement and jumping run at real time in 60 fps mode.**
-The engine ticks at a rock-solid 60 Hz with its own 60 fps configuration, and
+**Status (2.0.0, 2026-12): the game keeps its speed at any frame rate from
+30 fps up.** Variable delta-time (`VariableDt=1`) is the default: each
+frame's steps follow the real time it took. The limit is 120 fps unless
+`TargetFps` sets another or removes it. `VariableDt=0` keeps the fixed 30, 60
+and 120 modes of 1.0.5 and earlier. See "Variable delta-time (VariableDt)".
+
+The sections on 60 and 120 fps below describe those fixed modes and the
+measurements made in them. They still matter: variable delta-time corrects
+the same sites, with a step that changes from frame to frame.
+
+**The foundation (2026-09): movement and jumping run at real time in 60 fps
+mode.** The engine ticks at a rock-solid 60 Hz with its own 60 fps configuration, and
 the patch fixes the movement code the port left in 30 fps units, so Amaterasu
 covers the same ground per second in both modes and her animation matches.
 The jump and wall jump reach their proper height too, which removes the
@@ -31,10 +41,16 @@ in seven families; see "Durations at 60 fps" below.
 Features
 --------
 
-- 60 fps by default: the frame pipeline runs at an evenly paced 60 Hz with
-  the engine's own 60 fps configuration (fps=60, timeScale=0.5). **F9**
-  cycles 30 / 60 / 120 fps instantly, in-game, without restarting, and the
-  last choice is kept for the next start.
+- Variable delta-time by default (`VariableDt=1`), at 120 fps: the steps
+  follow each frame's real time, so a dip that stays above 30 fps does not
+  slow the game down. `TargetFps` sets another limit (30 to 1000) or none
+  (0). **F9** switches between it and stock 30 fps in-game, without
+  restarting, and the last choice is kept for the next start.
+- The fixed modes with `VariableDt=0`: an evenly paced 60 Hz with the
+  engine's own 60 fps configuration (fps=60, timeScale=0.5), or 120 on the
+  next rung of the same ladder. **F9** then cycles 30 / 60 / 120 fps.
+- The player camera follows at its 30 fps pace at every rate
+  (`FixCameraFollow`).
 - Real-time movement at 60 fps: the jog, run and dash speeds and their
   animation rates are corrected to their 30 fps values (**F8** A/Bs the fix).
 - Full-height jumps at 60 fps, including the wall jump, which the port left
@@ -60,12 +76,23 @@ Features
   to cycle it in game): placed objects, the grass tufts among them, drawn,
   faded and updated out to that many times their stock distance, or under
   auto out to the fog's end; the spawners that bring scenery, items, map
-  pieces and villagers' stand-ins out follow it.
+  pieces and villagers' stand-ins out follow it. While it is not 1, areas
+  load with room for what it brings out (`PopInRoom`, on by default).
+- Sound fixes, on by default: the stereo position of effects, their starting
+  pitch and the length of music fades. Optional: a cleaner resampler, a
+  shorter output buffer and music from a rebuilt archive. See "Sound fixes
+  and optional upgrades".
+- Nine visual upgrades, on by default and each with its own switch:
+  `PlayerContactShadow`, `AdaptiveBrushCurves`, `DenserGrass`,
+  `PainterlyWater`, `SwimRipples`, `WindGusts`, `SmoothShores`,
+  `DriftingPetals` and `SceneryAtScreenEdges` (the last one only has an
+  effect with `DrawDistance=0` and `PopInRoom=1`). The changelog describes
+  each.
 - The HUD's and menus' integer clocks (`FixIntegerSkips`, on by default since
   1.0.4): the audited sites in [integer_skips.csv](animation/integer_skips.csv),
   among them the battle clock behind the results' time grade. Counters keep
-  whole stock steps: 30 Hz in gameplay and 60 Hz in stock menus, at either a
-  60 or 120 fps target. F9 stock mode and the family's A/B key
+  whole stock steps: 30 Hz in gameplay and 60 Hz in stock menus, at any
+  frame rate. F9 stock mode and the family's A/B key
   (`IntegerToggleKey`, F4 with `Developer=1`) execute the original
   instructions.
 - Coexists with ReShade (and its add-ons such as RenoDX or ReLimiter), the
@@ -1268,8 +1295,9 @@ Usage
    absent.
 2. Start the game from Steam. It boots at `DefaultFps` (120 by default) with
    every fix applied, and a notice at the top left shows the rate.
-3. **F9** cycles 30 -> 60 -> 120 -> 30 (120 only where `checkFpsImms` passes),
-   with a notice and a beep each press. The choice is saved as `DefaultFps`
+3. **F9** switches between variable delta-time and stock 30 fps, with a notice
+   and a beep each press. With `VariableDt=0` it cycles 30 -> 60 -> 120 -> 30
+   (120 only where `checkFpsImms` passes). The choice is saved as `DefaultFps`
    in `okami_hackfix.ini` (created if absent), never in `okami.ini`.
 4. With `Developer=1` (the default when the file is `okami.ini`) the A/B keys,
    the harness (F3), the brush and enemy watches and the 5 s `status:` lines
@@ -1278,7 +1306,7 @@ Usage
 
    | Key | Switches |
    |-----|----------|
-   | **F9** | 30 / 60 / 120 fps |
+   | **F9** | variable delta-time / stock 30 fps (30 / 60 / 120 with `VariableDt=0`) |
    | **F8** | the movement fixes (speed and animation rate) |
    | **F7** | the jump and launch velocity fixes |
    | **F6** | the duration fixes: action timers, effect rates, interface pulse, input windows |
@@ -1305,8 +1333,10 @@ the defaults apply with `Developer=0`.
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `Developer` | `0` (`1` in `okami.ini`) | The development features' defaults: the A/B keys F4..F8 and F10, the harness and F3, `BrushWatch`, `EnemyWatch`, `StatusInterval=5`. Each key below still overrides. |
-| `DefaultFps` | `120` | Rate the game starts at: `30` (stock), `60` or `120` (60 where 120 is not offered). F9 saves it in `okami_hackfix.ini`. |
-| `ToggleKey` | `F9` | Hotkey: `F1`..`F24`, a letter/digit, `Home`, `End`, `Insert`, `Delete`, `Pause`, `ScrollLock`, `Numpad0`..`Numpad9`, a hex virtual-key code (`0x78`), or `None` to disable. |
+| `VariableDt` | `1` | Variable delta-time: each frame's steps follow the real time it took, so the game keeps its speed at any rate from 30 fps up (see "Variable delta-time (VariableDt)"). `Fps120` has no effect with it. `0` = the fixed 30, 60 and 120 modes. |
+| `TargetFps` | `-1` | The frame rate limit with `VariableDt=1`. `-1` follows `DefaultFps` (120 when that is 30), `0` = uncapped, `30` to `1000` = that rate. |
+| `DefaultFps` | `120` | Rate the game starts at: `30` (stock), `60` or `120`. With `VariableDt=1`, `60` and `120` start variable delta-time and are its limit while `TargetFps=-1`. With `VariableDt=0` they are the fixed modes (60 where 120 is not offered). F9 saves it in `okami_hackfix.ini`. The repository's `okami.ini` sets `60`. |
+| `ToggleKey` | `F9` | Hotkey that changes the frame rate. With `VariableDt=1` it switches between variable delta-time and stock 30 fps; with `0` it cycles 30 / 60 / 120. Key names: `F1`..`F24`, a letter/digit, `Home`, `End`, `Insert`, `Delete`, `Pause`, `ScrollLock`, `Numpad0`..`Numpad9`, a hex virtual-key code (`0x78`), or `None` to disable. |
 | `RequireFocus` | `1` | Only react to the hotkey while the game window is in the foreground. |
 | `Beep` | `1` | System beep on each switch. |
 | `SyncInterval` | `0` | DXGI present sync interval in 60 fps mode. `0` presents immediately and the patch paces frames itself (recommended, ideal with G-Sync / FreeSync). `1` waits for vblank; only useful on a fixed 60 Hz display in borderless or windowed mode to avoid tearing. |
@@ -1331,6 +1361,23 @@ the defaults apply with `Developer=0`.
 | `FixDecay` | `1` | Raise per-tick damping factors to the time scale instead of applying them twice as often (195 instructions). |
 | `PhaseToggleKey` | `F5` | Hotkey that A/Bs the two fixes above. |
 | `FixLaunchVelocity` | `1` | Undo the double-scaled vertical launch velocities for knockbacks and special moves (23 sites). |
+| `FixCameraFollow` | `1` | The player camera's follow, height, distance, yaw and pitch ease at their 30 fps pace, with `VariableDt=1` and at the fixed 60 and 120. Follows the mode constants and `SpeedToggleKey`. |
+| `FixSoundPan` | `1` | Positioned mono sound effects are panned by the game's own curve for their angle (see "Sound fixes and optional upgrades"). `0` = as shipped, here and in the two rows below. |
+| `FixSoundPitch` | `1` | A sound effect has its pitch from its first sample. |
+| `FixBgmFades` | `1` | Layered music fades take their shipped time at any frame rate. |
+| `SincResampler` | `0` | `1` = resample sounds with a 16-tap windowed sinc instead of linear interpolation. |
+| `AudioBufferMs` | `0` | The sound output buffer in milliseconds, `30` to `200`. `0` = as shipped (67). Read at the start. |
+| `CustomMusic` | `1` | Stream the music, and the gallery's copies of it, from `data_pc\bgm\hq00.afs2` when that file exists. Nothing changes without it. `0` = always the game's own. Read at the start. |
+| `PlayerContactShadow` | `1` | The player's ground shadow shrinks by up to 10% during a jump. This and the visual rows below are read at the start; `0` = as shipped. |
+| `AdaptiveBrushCurves` | `1` | Smoother bends in the visible brush stroke. Recognition keeps the original. |
+| `DenserGrass` | `1` | A smaller companion beside each visible grass tuft or cluster. |
+| `PainterlyWater` | `1` | Moving brush strokes on selected water in 29 areas. Needs the system D3DCompiler_47. |
+| `SwimRipples` | `1` | A slightly wider wash behind the player while swimming. |
+| `WindGusts` | `1` | Gusts that cross the land and lean trees, bushes, grass and flowers. |
+| `WindStrength` | `100` | How far they lean, in percent, `0` to `200`. |
+| `SmoothShores` | `1` | Rounded edges on the painted waves along rivers, lakes and beaches. |
+| `DriftingPetals` | `1` | Cherry petals or leaves in seven more areas, once they are restored. |
+| `SceneryAtScreenEdges` | `1` | Vegetation loads farther out toward the corners of the view. Only with `DrawDistance=0` and `PopInRoom=1`. |
 | `Fps120` | `0` | Move the engine's frame ladder to its next rung: timeScale 0.25, duration shift 2, fps 120, and the frame limiter's cap from 60 to 120 (180 with `FixEngineLimiter`). Measured working; see "What is still wrong" for the headroom and frame-generation caveats. Needs a display that can run at 120 and nothing capping or synthesising frames. |
 | `Overlay` | `0` | Draw a status line over the game: mode, movement and jump fix state, live walking speed, height of the last jump, active gate set. |
 | `StatusInterval` | `5` | Seconds between `status:` lines in the log (`0` = off). Each line includes the player position, path length per second and peak speed with the player state byte. |
@@ -1344,6 +1391,7 @@ the defaults apply with `Developer=0`.
 | `ProxyDll` | (empty) | Forward DirectInput to another `dinput8` proxy instead of the system DLL, so this patch can coexist with mods that also ship a `DINPUT8.dll` (rename theirs and point at it here). |
 | `DrawDistance` | `1` | Placed objects' draw, fade and update distance times this, 1 (as shipped) to 6; 0 = auto, fogged objects out to the fog's end. The spawners follow it. See "Draw distance". |
 | `DrawDistanceMax` | `32767` | Auto's ceiling in view-depth units, 1000 to 32767. |
+| `PopInRoom` | `1` | While `DrawDistance` is not 1, each area loads with room for the scenery and items it brings out. The engine's default heap is 128 MB instead of 64, whatever `DrawDistance` is. Read at the start. `0` = as shipped. |
 | `DrawDistanceKey` | `None` | Hotkey cycling `DrawDistance` 1 -> 6 -> auto -> 1 in game, saved like F9's rate (same key names as `ToggleKey`). With a key the code goes in even at `DrawDistance=1`. |
 
 An existing `okami.ini` in the game folder is never overwritten by
@@ -1899,12 +1947,14 @@ another filter. The default, 4, is 16x; nothing to add.
 Hotkey toggle (F9)
 ------------------
 
-Press **F9** in-game to cycle 30 -> 60 -> 120 fps live (120 is the `Fps120`
+With `VariableDt=1`, **F9** switches live between variable delta-time and
+stock 30 fps. The rest of this section is about the fixed modes
+(`VariableDt=0`), where it cycles 30 -> 60 -> 120 fps (120 is the `Fps120`
 rung below, offered only where `checkFpsImms` passes). The two engine modes:
 
 | Mode  | Engine config          | Step rate | Behavior |
 |-------|------------------------|-----------|----------|
-| 60 fps (default) | fps=60, timeScale=0.5 (mode byte pinned to 1), PS2 disp off | 16.667 ms (paced by the patch) | evenly paced 60 Hz, movement at real time, interface faster than stock |
+| 60 fps | fps=60, timeScale=0.5 (mode byte pinned to 1), PS2 disp off | 16.667 ms (paced by the patch) | evenly paced 60 Hz, movement at real time, interface faster than stock |
 | 30 fps | fps=30, timeScale=1.0 (mode byte 2), PS2 disp on | stock present cadence | stock game, untouched |
 
 Switching to 30 fps restores every hooked `Present` slot to its original
@@ -2208,6 +2258,186 @@ option, not a speed fix, and applies at every rate, F9's 30 included.
   `PopInRoom` on and the pool decided after the ini is read (`--break room`,
   `--break pool` must fail).
 
+Variable delta-time (VariableDt)
+--------------------------------
+
+`VariableDt=1`, the default since 2.0.0, gives each frame the share of a
+stock tick that its real time is worth. The fixed modes advance the game by
+the same step every frame, so a machine that misses the rate runs the game
+slow. Here a longer frame takes a larger step, down to 30 fps. Below that a
+frame still counts as 1/30 s and the game slows, as the stock game does.
+
+- **The clock** (`src/frame_time_clock.h`). The hook on the frame counter's
+  increment (`main+4B651E`, in `flower_tick`) reads QPC once per tick. The
+  frame time is held between 0.25 ms and 1/30 s; the first active frame takes
+  the target rate's. It gives three scales:
+  - `s30`, the frame's share of a 30 Hz tick: min(dt x 30, 1);
+  - `s60`, its share of a 60 Hz tick: min(dt x 60, 1);
+  - `sCtx`, the one of the two that fits the stock game's current context: 30
+    Hz in play, 60 Hz on the screens it runs at 60 (options, memory card, the
+    open pause menu, the title). The context is the shadow mode byte.
+- **Continuous steps.** The engine stays on its own 60 fps configuration (fps
+  byte 60, duration shift 1, mode byte 1) and the hook writes `s30` over its
+  time scale each tick, before the tick's updates read it. The patch's own
+  slots follow in the same call: a linear step is multiplied by the scale,
+  and a damping factor k becomes k^s.
+- **Whole steps.** Integer timers cannot take a fraction, so they run on
+  virtual stock ticks. One accumulator, in 30 Hz ticks, holds the time since
+  the current tick began. Its halves are the 60 Hz ticks, so the two streams
+  never drift apart. The frame that uses up a tick is that tick's last, and
+  the next one is the first of a new tick: the pulse. A pulse fires at most
+  once a frame.
+  - `pulse30` drives the action timers, the 30 Hz frame gates and, with
+    `pulse60`, the world animations' counters, each group at its stock rate.
+  - `pulseCtx` drives the integer skips, the day clock, the menu transitions'
+    whole steps, the frame-counter clocks and the scripted task waits.
+  - Quantities the port ties to its mode byte count 60 Hz ticks. In a 30 Hz
+    context below 60 fps two of those can start on one frame, and both count,
+    so these keep time down to 30 fps too.
+- **Stored speeds.** A few velocities are kept as one frame's displacement:
+  Amaterasu's `pl00+0xE48`, two weapon objects' and the push on a villager.
+  When the step changes, the hook rescales them by the new share over the
+  last one before anything reads them.
+- **Residual consumers** (`src/variable_consumers_runtime.h`). 16 more sites
+  still counted by the pinned 60 fps configuration: five countdown checks, a
+  rumble timer, two float steps, the screen fade's count, four layout
+  counters, the motion blend and two sound checks on the frame count. They
+  are patched as one group, or not at all.
+- **Exact triggers** (`src/exact_triggers_runtime.h`). A fractional step can
+  jump over a value the game tests for equality. 15 sites are handled:
+  - the event script's cut clock (`EventVm_StepCut`, `main+135537`) and nine
+    boss sub-objects' ages stop on every integer they pass and carry the rest
+    into the next frame, so each keyframe is reached exactly once;
+  - the overlay's slide is clamped to its end value of 6.0 (`main+48A300`,
+    `main+48AF4D`);
+  - three tests in `et99`, `em59` and `em4d` fire on the frame that crosses
+    their value.
+- **The camera** (`FixCameraFollow`, `src/camera_follow_runtime.h`). The
+  player camera (`main+47A3A0`) and its pitch step (`main+482B40`) ease by
+  g - 1, with g from the engine's per-mode table. g^s is right for a growth
+  factor, but as a blend it falls short of the stock 1 - (2 - g)^s: at a
+  fifth of a tick (150 fps) the follow distance was 7% slow and the pitch 14%
+  and 19%. The follow rate (`main+4818E0`) also counted the time scale twice,
+  so a dash that pulls the camera 0.45 of the way in a stock tick pulled it
+  0.18. The blends now read a mirror of the table with the right values, the
+  rate is kept in stock units, and `main+47A746` converts it for the frame.
+  The fix works in the fixed 60 and 120 modes too.
+- **The limit.** `TargetFps=-1` follows `DefaultFps` (120 when that is 30).
+  30 to 1000 sets that rate; 1 to 29 become 30. The engine's own limiter goes
+  half again above it, as in the fixed modes (see "The engine's own frame
+  limiter"). 0 turns the patch's pacer off, for a variable-refresh display or
+  a limiter of your own, and leaves the engine's at 1000.
+- **F9** switches between variable delta-time and stock 30 fps. It saves
+  `DefaultFps` (30, or 60 or 120 to start with variable delta-time) and never
+  changes `TargetFps`.
+- **`VariableDt=0`** brings back the fixed modes. The self-tests that check
+  those paths turn it off themselves (`FixedRateScope`).
+
+The checks run offline, against the shipped `main.dll`:
+
+- `tools/verify_frame_time_clock.py` compares the clock with an exact
+  fractional model at 30, 40, 45, 60, 120, 144, 165 and 240 Hz, with VRR
+  jitter, stutters, stalls and F9 switches (`--break clamp` and `--break
+  mode` must fail).
+- `tools/verify_variable_consumers.py` and `tools/verify_exact_triggers.py`
+  run every one of their stubs under Unicorn against the original
+  instructions, at 60, 144, 165 and 240 Hz and with VRR jitter. The first
+  adds 40 and 45 Hz, the second 100 ms hitches and F9 during a cutscene.
+- `tools/verify_task_waits.py` and `tools/verify_turn_callers.py` cover 144,
+  165 and 240 Hz, and `tools/verify_frame_clocks.py` those and 200 Hz, steady
+  and jittered.
+- `tools/verify_camera_follow.py` runs the patched camera code under Unicorn
+  and follows a target at fixed rates and with 20% jitter. The blend per 1/30
+  s must be the stock one.
+
+Sound fixes and optional upgrades
+---------------------------------
+
+`src/audio_runtime.h` changes the game's sound code and the CRI Atom library
+inside `main.dll`. The three fixes are on by default. Of the options, only
+`CustomMusic` is, and it does nothing without its file.
+
+- **`FixSoundPan`.** The game gives each positioned effect an angle around the
+  listener: 0 is left, 90 in front, 180 right, 270 behind. For a mono effect
+  it then sets wrap(angle - 90) / 360 as the pan, on a scale from -1 (left
+  only) to +1 (right only). A sound right beside the listener got 0.25, one
+  behind up to 0.5, and one passing behind jumped from one side to the other.
+  The patch redirects the call at `main+45276D` and sets the game's own curve
+  for the angle (`main+4554C0`): fully left, centre in front and behind, fully
+  right.
+- **`FixSoundPitch`.** `SeSys_Play` (`main+454C70`) works out an effect's
+  pitch but starts it with only its volume and pan. A positioned effect got
+  the pitch at its next update, up to a stock tick (33 ms) later, and one
+  without updates never did. The patch sends the pitch with the pan
+  (`main+454EA7`).
+- **`FixBgmFades`.** Layered music moves each layer's level by one step per
+  rendered frame, so at 120 fps a 10 s crossfade took 2.5 s. The two calls
+  that store the level (`main+444AB1`, `main+444036`) now take this frame's
+  part of the step.
+- **`SincResampler`** (off). The game stores most effects and voices at 8 to
+  32 kHz, and CRI brings them to the mixer's 48 kHz by linear interpolation.
+  At 0.4 of a sound's own rate that loses 4.8 dB and leaves mirror images at
+  -12 dB, the metallic edge on the voices. The option wraps the mixer's one
+  call (`main+61597`) and writes the output again with a 16-tap windowed sinc
+  (`src/audio_resampler.h`), which loses 0.3 dB there and keeps the images
+  under -50. Sounds come out 7 of their own samples later: 0.9 ms at 8 kHz.
+- **`AudioBufferMs`** (0, as shipped). CRI opens WASAPI with 67 ms of buffer,
+  four of its 60 Hz server frames, so a new sound waits behind 43 to 55 ms of
+  queued audio. The patch calls the library's own setter (`main+50F58`, which
+  the game never calls) before the library starts. 33 cuts the wait to 9 to
+  21 ms; nothing ran dry at 33 in 4 minutes of play with an area load, nor
+  with every core busy. Values are held to 30 to 200. Below 33 the buffer can
+  run dry between server frames.
+- **`CustomMusic`** (on). When `data_pc\bgm\hq00.afs2` exists, the music
+  streams from it instead of `bgm00.afs2`, through the path format that
+  `main+45097C` loads. The patch does not include such a file. It must be a
+  copy of `bgm00.afs2` with the same stream IDs. Stereo streams may be rebuilt
+  at another rate; the layered four-channel ones may not.
+  - The music gallery has its own archive, `gl00.afs2`. 171 of its streams are
+    copies of the game's music, and with `hq00.afs2` in use the gallery plays
+    those from it too (`main+452BDC`, table in `src/gallery_music.h`). This
+    needs `gl00.afs2` at its shipped size of 366,099,602 bytes. The gallery's
+    four-channel streams, and those without a copy, stay as they are.
+
+`tools/verify_audio.py` runs the game's own functions with these calls in
+place: the resampler at 16 rates and 1 to 8 channels, and the fades at 30 to
+1000 fps, even and uneven. `tools/gen_gallery_music.py --check` compares the
+gallery table with the game's files. Both have `--break` runs in the suite
+that must fail.
+
+Startup safety and mod interoperability
+---------------------------------------
+
+The patch writes to code while the game and other mods are starting up. Two
+rules keep that safe.
+
+- **Other threads are paused for the writes.** The draw distance sites and the
+  constants of the phase steps and decay factors used to be written while the
+  game's other threads could run the same code. Another mod that patched the
+  same pages could also restore their protection in the middle of a write.
+  - Both installs now go through `suspendOthers`, as the frame clocks do. If a
+    thread cannot be paused, the patch resumes them all, waits 1 ms and tries
+    again, up to eight attempts in all.
+  - The draw distance also retries while a thread is stopped inside one of its
+    eight sites, and checks the original bytes again before it writes. The
+    eight go in together or not at all. If a failed write cannot be undone,
+    the sites left in place compute what the game does.
+  - The constants change only an instruction's displacement, so where a thread
+    stopped does not matter there.
+  - If every attempt fails, the code stays the game's own and the log gives
+    the failed step, or the busy thread and its address.
+- **Another mod may hook the rigid draw first.** `DenserGrass` and
+  `PainterlyWater` share a hook on the call at `main+20BCF2`, which calls the
+  rigid draw at `main+20BD10`. The patch never writes to that function's
+  entry, but its layout check (`grassLayout`) wanted the original first bytes
+  there. A mod that had already detoured the entry, such as RenoDX's Okami
+  add-on under ReShade, left both options off for that launch.
+  - The check now accepts the original prologue, a 5-byte `E9` jump with the
+    rest of the prologue intact, or a 14-byte `FF 25 00 00 00 00` jump.
+    Anything else is still refused, and the checks of the call site and of the
+    function's body are unchanged.
+  - So both options go in whichever mod loads first.
+
 Scene control (in-game tests without a player)
 ----------------------------------------------
 
@@ -2489,6 +2719,11 @@ gcc/clang only, hard-coded build 6990973 offsets) builds with the
 Notes / limitations
 -------------------
 
+The notes on 60 and 120 fps modes here are about the fixed ones
+(`VariableDt=0`). With variable delta-time a shortfall no longer slows the
+game while it stays above 30 fps, and `TargetFps` takes any rate from 30 to
+1000.
+
 - Movement is real time in 60 fps mode, but the interface is not: menus,
   parts of the HUD and some effects animate faster than on the stock game.
 - The movement and jump fixes cover Amaterasu. Other characters have their
@@ -2559,9 +2794,35 @@ Project layout
     CMakeLists.txt          builds the proxy DLL with clang, MSVC or MinGW
     CMakePresets.json       clang / msvc / mingw (+ -trace, clang-tracer) presets
     pixi.toml               pixi workspace for the MinGW route + tasks
-    src/dinput8_proxy.cpp   proxy + runtime patch engine (60/30 fps toggle)
+    src/dinput8_proxy.cpp   proxy + runtime patch engine (settings, F9, pacer, installs)
     src/mingw_guard_fix.c   MinGW CRT stack-canary workaround (MinGW only)
-    src/*.h                 generated patch site tables (see tools/find_*.py)
+    src/frame_time_clock.h  the variable delta-time clock: scales and virtual stock ticks
+    src/variable_consumers_runtime.h  the residual sites paced by that clock (table: variable_consumers.h)
+    src/exact_triggers_runtime.h  equality tests on fractional clocks (exact_triggers.h)
+    src/camera_follow_runtime.h  the player camera's follow (camera_follow.h)
+    src/world_anim_runtime.h  the world animations (world_anims.h)
+    src/task_wait_runtime.h  scripted pauses and stepping loops (task_waits.h)
+    src/integer_skip_runtime.h  HUD and menu integer clocks (integer_skips.h)
+    src/day_clock_runtime.h  the day/night clock (day_clock.h)
+    src/menu_transition_runtime.h  menu transitions (menu_transitions.h)
+    src/{action,memory,lea}_timers.h, frame_{gates,phases,clocks}.h, phase_steps.h,
+        {decay_factors,hoisted_decay,launch_velocities}.h, turn_callers.h, shadow_mode.h,
+        mode_{constants,multipliers}.h  generated tables that dinput8_proxy.cpp installs itself
+    src/pop_in_runtime.h    spawners that follow the draw distance, area room, kernel pool
+    src/scenery_coverage.h  how far SceneryAtScreenEdges widens the spawn range
+    src/audio_runtime.h     sound fixes, output buffer, CustomMusic
+    src/audio_resampler.h   the windowed sinc of SincResampler
+    src/gallery_music.h     gallery streams that are copies of the game's music (generated)
+    src/graphics_runtime.h  installs the visual upgrades; player shadow, brush and grass draws
+    src/contact_shadow.h, brush_curve.h, grass_detail.h  their shapes
+    src/water_runtime.h     PainterlyWater and SwimRipples (water_detail.h, water_shader.h,
+                            water_d3d.h, swim_ripples.h)
+    src/wind_runtime.h      WindGusts (wind_gusts.h)
+    src/shore_runtime.h     SmoothShores (shore_curves.h)
+    src/petals_runtime.h    DriftingPetals (petals_detail.h)
+    src/brush_watch_runtime.h, enemy_watch_runtime.h  read-only watches for the log
+                            (brush_watch.h, enemy_watch.h)
+    release/                the player's package: okami_hackfix.ini and README.txt
     tools/gamedir.py        locates the game through the Steam library list
     tools/deploy.py         copies the build into the game folder
     tools/find_*.py         generate the patch site tables from main.dll
@@ -2590,7 +2851,52 @@ Project layout
 Changelog
 ---------
 
-**Unreleased**
+**2.0.0** - variable delta-time, audio fixes, pop-in room and visual upgrades.
+- New: variable delta-time (`VariableDt`), on by default. Each frame's steps
+  follow the real time it took, so the game keeps its speed at any rate from
+  30 fps up instead of slowing down on a dip. `TargetFps` sets the limit: -1
+  follows `DefaultFps` (120), 0 is uncapped, 30 to 1000 is that rate. F9
+  switches between it and stock 30 fps. `VariableDt=0` keeps the fixed 30, 60
+  and 120 modes.
+- Fixed: the player camera's follow, height, distance, yaw and pitch ease at
+  their 30 fps pace at every rate (`FixCameraFollow`). At 150 fps a dash
+  pulled the camera 0.18 of the way per stock tick instead of 0.45.
+- Fixed: positioned sound effects are panned by the game's own curve
+  (`FixSoundPan`), effects start at their own pitch (`FixSoundPitch`), and
+  layered music fades take their shipped time at any rate (`FixBgmFades`).
+- New, optional: `SincResampler` resamples effects and voices more cleanly
+  (off), `AudioBufferMs` shortens the 67 ms output buffer (0, as shipped), and
+  `CustomMusic` streams the music from `data_pc\bgm\hq00.afs2` when that file
+  exists. The gallery then plays its copies of the same music from it too.
+- New: `DrawDistance=0`, auto: fogged objects are drawn out to the fog's
+  end, where the fog hides them anyway, at most `DrawDistanceMax` (32767 by
+  default); `DrawDistanceKey` cycles 1 -> 6 -> auto -> 1. Objects with a
+  hidden part (Kamiki's leafy trees) follow the fog too; they faded at
+  their stock limits.
+- New: the spawners follow the draw distance. Scenery and props, items,
+  the field areas' streamed map pieces and the villagers' stand-ins were
+  brought out at fixed radii (500 for most items, 700 to 1100 for most
+  scenery), so they still popped in at any draw distance. Their radii now
+  grow with it, the scenery's under a guard that keeps room in the game's
+  object lists and part heap for its own spawns.
+- New: areas load with room for that scenery (`PopInRoom`, on by default).
+  The object lists, the object heap and the joint and part heaps are sized
+  per area, and the shipped sizes left little past the shipped radii
+  (Kamiki had room for about 30 of the 118 records wanted). While the draw
+  distance is not 1, an area now loads with a slot, the bytes and the
+  parts for each of its scenery records and item slots, within the engine's
+  default heap less 24 MB (the largest area takes 15.3 MB with them; the
+  game's own largest, 48.2 MB), and the item heap doubles. With it the
+  default heap is made 128 MB instead of 64 at the start, so the limits
+  never bind. The room
+  guard counts the object heap's bytes as well, and no longer follows the
+  spawner's tables into the last area's freed data at an area change (a
+  fault it caught and logged as `EXCEPTION`), nor reads them at all while
+  an area loads or the game quits (three such faults at every quit).
+  `pop-in room:` log lines give each area's budgets.
+- Fixed: the Mermaid Spring (`gtfe`) drawn farther showed without its
+  effect, which it spawns only within its draw limit (`2FE54C`); that limit
+  now scales with the rest: eight sites.
 - Nine graphics options under `[Main]` default to 1. To disable one, set it
   to 0 and restart the game. The patch checks the relevant instructions
   before making changes.
@@ -2682,9 +2988,12 @@ Changelog
     own and the log says so.
   - The conditions are checked each tick (`main+18E1BF`), just before the game
     decides which effects run. It starts, fades and stops ours like its own.
-  - `src/petals_detail.h` lists the areas. A live test found leaves over the
-    cursed ground at City Checkpoint. The check for each group fixes that, but
-    it has not been tested live yet.
+  - `src/petals_detail.h` lists the areas. A first live test found leaves over
+    the cursed ground at City Checkpoint. With the check for each group, a
+    second one saw leaves in four of the seven areas (City Checkpoint, Agata
+    Forest and both coasts) and none over the cursed ground at City
+    Checkpoint's west end. The petals (`0x0200`, `0x0302`) and Kusa Village's
+    leaves (`0x0108`) have been checked offline only.
 - `SceneryAtScreenEdges` can load vegetation earlier toward the edges
   of the view with `DrawDistance=0` and `PopInRoom=1`. This uses real
   scenery objects and remains subject to the area budgets.
@@ -2709,6 +3018,13 @@ Changelog
 - Once the threads are stopped, the patch checks each instruction again.
   If any has changed or all eight attempts fail, it leaves the clock sites
   untouched. It never retries a failed write.
+- The draw distance sites and the constants of the phase steps and decay
+  factors are now written with the other threads paused, also with up to
+  eight attempts. The eight draw distance sites go in together or not at all.
+- Fixed: `PainterlyWater` and `DenserGrass` stayed off for a launch when
+  another mod, such as RenoDX's Okami add-on, had already detoured the rigid
+  draw at `main+20BD10`. `grassLayout` now accepts a 5-byte or 14-byte jump
+  at that entry.
 - `tools/verify_install_failure.py` checks recovery from temporary failures,
   a context read that always fails, a tick that stays busy and a competing
   edit. It checks the log, the bytes written and whether a waiting thread
@@ -2831,35 +3147,6 @@ Changelog
   `ut90`'s near/far state (`227A45`) only starts, switches and kills its
   effect, like the five activity ranges the option already left as shipped.
   It is left as shipped too.
-- New: `DrawDistance=0`, auto: fogged objects are drawn out to the fog's
-  end, where the fog hides them anyway, at most `DrawDistanceMax` (32767 by
-  default); `DrawDistanceKey` cycles 1 -> 6 -> auto -> 1. Objects with a
-  hidden part (Kamiki's leafy trees) follow the fog too; they faded at
-  their stock limits.
-- New: the spawners follow the draw distance. Scenery and props, items,
-  the field areas' streamed map pieces and the villagers' stand-ins were
-  brought out at fixed radii (500 for most items, 700 to 1100 for most
-  scenery), so they still popped in at any draw distance. Their radii now
-  grow with it, the scenery's under a guard that keeps room in the game's
-  object lists and part heap for its own spawns.
-- New: areas load with room for that scenery (`PopInRoom`, on by default).
-  The object lists, the object heap and the joint and part heaps are sized
-  per area, and the shipped sizes left little past the shipped radii
-  (Kamiki had room for about 30 of the 118 records wanted). While the draw
-  distance is not 1, an area now loads with a slot, the bytes and the
-  parts for each of its scenery records and item slots, within the engine's
-  default heap less 24 MB (the largest area takes 15.3 MB with them; the
-  game's own largest, 48.2 MB), and the item heap doubles. With it the
-  default heap is made 128 MB instead of 64 at the start, so the limits
-  never bind. The room
-  guard counts the object heap's bytes as well, and no longer follows the
-  spawner's tables into the last area's freed data at an area change (a
-  fault it caught and logged as `EXCEPTION`), nor reads them at all while
-  an area loads or the game quits (three such faults at every quit).
-  `pop-in room:` log lines give each area's budgets.
-- Fixed: the Mermaid Spring (`gtfe`) drawn farther showed without its
-  effect, which it spawns only within its draw limit (`2FE54C`); that limit
-  now scales with the rest: eight sites.
 - New: `DrawDistanceKey` cycles the draw distance 1 -> 6 in game, with a
   notice, and saves it; `fog:` log lines give each area's fog and how far
   the usual limits reach at the factor in force (the fog is the real
